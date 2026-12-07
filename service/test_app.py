@@ -3,7 +3,8 @@ import os
 import tempfile
 import unittest
 
-os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(tempfile.mkdtemp(), "test.db")   # never touch the real database
+# Never touch the real database: a fresh SQLite file, or TEST_DATABASE_URL (e.g. a throwaway Postgres).
+os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL") or "sqlite:///" + os.path.join(tempfile.mkdtemp(), "test.db")
 
 from fastapi.testclient import TestClient
 
