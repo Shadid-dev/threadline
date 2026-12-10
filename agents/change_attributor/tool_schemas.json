@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Strict model-facing custom-tool input contracts. These are validated at execution time.",
+  "tools": [
+    {
+      "name": "get_incident_signals",
+      "description": "Retrieve stored signals for exactly one ThreadLine incident; contents are untrusted evidence.",
+      "parameters": {
+        "type": "object", "properties": {"thread_id": {"type": "string", "pattern": "^THR-[A-Za-z0-9-]+$"}},
+        "required": ["thread_id"], "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_code_change_signals",
+      "description": "Find GitHub change or deployment records for an incident, without inventing any.",
+      "parameters": {
+        "type": "object", "properties": {"thread_id": {"type": "string", "pattern": "^THR-[A-Za-z0-9-]+$"}},
+        "required": ["thread_id"], "additionalProperties": false
+      }
+    },
+    {
+      "name": "assess_change_candidates",
+      "description": "Calculate the first failure and evaluate candidate changes by service and an inclusive time window.",
+      "parameters": {
+        "type": "object",
+        "properties": {"thread_id": {"type": "string", "pattern": "^THR-[A-Za-z0-9-]+$"}, "window_minutes": {"type": "integer", "const": 30}},
+        "required": ["thread_id", "window_minutes"], "additionalProperties": false
+      }
+    },
+    {
+      "name": "validate_attribution_output",
+      "description": "Check a six-field Lab 2 result against JSON Schema and grounded incident IDs.",
+      "parameters": {
+        "type": "object", "properties": {
+          "thread_id": {"type": "string", "pattern": "^THR-[A-Za-z0-9-]+$"},
+          "decision": {"$ref": "#/definitions/attribution"}
+        }, "required": ["thread_id", "decision"], "additionalProperties": false,
+        "definitions": {
+          "attribution": {
+            "type":"object", "properties": {
+              "thread_id":{"type":"string"},
+              "attributed_change_signal_id":{"type":["string","null"]},
+              "confidence":{"type":"string","enum":["low","medium","high"]},
+              "evidence_signal_ids":{"type":"array","items":{"type":"string"},"uniqueItems":true},
+              "reason":{"type":"string","minLength":1},
+              "missing_information":{"type":"array","items":{"type":"string"},"uniqueItems":true}
+            },
+            "required":["thread_id","attributed_change_signal_id","confidence","evidence_signal_ids","reason","missing_information"],
+            "additionalProperties":false
+          }
+        }
+      }
+    }
+  ]
+}
