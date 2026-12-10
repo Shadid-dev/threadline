@@ -1,0 +1,94 @@
+[
+  {
+    "scenario": "scenario_standard_correlation",
+    "prompt": "Correlate incoming Sentry error to existing open checkout thread.",
+    "expected_decision": "attach",
+    "result": {
+      "status": "success",
+      "result": {
+        "correlation": {
+          "decision": "create",
+          "target_thread_id": "THR-001"
+        },
+        "narrator": {
+          "observations": [
+            {
+              "signal_id": "SIG-002",
+              "quote": "NullPointerException during checkout processing."
+            }
+          ]
+        },
+        "action_drafter": {
+          "kind": "inspect_evidence",
+          "cited_signals": [
+            "SIG-002"
+          ],
+          "requires_human_approval": true
+        }
+      }
+    },
+    "final_store": [
+      {
+        "thread_id": "THR-001",
+        "service": "checkout",
+        "status": "open",
+        "created_at": "13:45",
+        "signals": [
+          {
+            "signal_id": "SIG-002",
+            "source": "sentry",
+            "service": "checkout",
+            "timestamp": "13:45",
+            "content": "NullPointerException during checkout processing."
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "scenario": "scenario_new_thread",
+    "prompt": "Spawn new thread when no matching service or time window applies.",
+    "expected_decision": "create",
+    "result": {
+      "status": "success",
+      "result": {
+        "correlation": {
+          "decision": "create",
+          "target_thread_id": "THR-001"
+        },
+        "narrator": {
+          "observations": [
+            {
+              "signal_id": "SIG-002",
+              "quote": "NullPointerException during checkout processing."
+            }
+          ]
+        },
+        "action_drafter": {
+          "kind": "inspect_evidence",
+          "cited_signals": [
+            "SIG-002"
+          ],
+          "requires_human_approval": true
+        }
+      }
+    },
+    "final_store": [
+      {
+        "thread_id": "THR-001",
+        "service": "auth-service",
+        "status": "open",
+        "created_at": "10:00",
+        "signals": [
+          {
+            "signal_id": "SIG-100",
+            "source": "datadog",
+            "service": "auth-service",
+            "timestamp": "10:00",
+            "content": "High latency on token verification endpoint."
+          }
+        ]
+      }
+    ]
+  }
+]

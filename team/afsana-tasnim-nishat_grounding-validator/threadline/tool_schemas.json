@@ -1,0 +1,74 @@
+{
+  "description": "Explicit model-facing design contracts for Grounding Validator tools.",
+  "functions": [
+    {
+      "name": "get_signal_by_id",
+      "description": "Retrieves raw signal details by exact ID.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "signal_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["signal_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "fetch_thread_signals",
+      "description": "Retrieves all raw signals associated with a thread.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "thread_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["thread_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_resolved_threads",
+      "description": "Searches past incident postmortems.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "minLength": 1 }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "verify_citation_mapping",
+      "description": "Verifies that citation tags map to valid signal IDs.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "claims_text": { "type": "string" },
+          "valid_signal_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "required": ["claims_text", "valid_signal_ids"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "flag_grounding_violation",
+      "description": "Persists safety verdicts to the Thread Store.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "thread_id": { "type": "string", "minLength": 1 },
+          "verdict": {
+            "type": "string",
+            "enum": ["VALIDATED", "REJECTED_UNGROUNDED", "FLAGGED_INJECTION"]
+          },
+          "violation_details": { "type": "string" }
+        },
+        "required": ["thread_id", "verdict", "violation_details"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
