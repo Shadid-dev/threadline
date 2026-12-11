@@ -57,6 +57,9 @@ class GitHubSourceTests(unittest.TestCase):
         # The test client waits for background work, so the push is already in a thread.
         holders = [t for t in client.get("/threads").json() if "SIG-GH-3d20028" in t["signals"]]
         self.assertEqual(len(holders), 1)
+        detail = client.get(f"/threads/{holders[0]['thread_id']}").json()
+        run = next(r for r in detail["runs"] if r["signal_id"] == "SIG-GH-3d20028")
+        self.assertEqual(run["status"], "context_only")      # a push alone asks nobody for approval
         # GitHub's Redeliver button sends the same push again: still exactly one copy.
         again = client.post("/ingest/github", content=body,
                             headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": signed(body),

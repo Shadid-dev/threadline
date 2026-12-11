@@ -22,6 +22,8 @@ from .change_attributor import adapter as change_attributor
 from .grounding_validator.validator import GroundingValidator
 from .narrator import adapter as narrator
 
+CHANGE_SOURCES = {"github"}     # sources that report code changes, not failures
+
 
 class ThreadLinePipeline(Orchestrator):
     def __init__(self, store=None, queue=None):
@@ -47,6 +49,13 @@ class ThreadLinePipeline(Orchestrator):
         result["correlation"] = decision
         if decision["decision"] == "duplicate":
             result["status"] = "duplicate_ignored"
+            return self.finish(result)
+
+         # A code change on its own is context, not an incident: keep it in the thread,
+        # run no specialist agent and ask nobody, until a failure signal arrives.
+        if all(s["source"] in CHANGE_SOURCES for s in thread["signals"].values()):
+            result["status"] = "context_only"
+            self.emit("Manager", "context_only", {"reason": "only code changes so far; waiting for a failure signal"})
             return self.finish(result)
 
         # Change Attributor: which code change, if any, most likely triggered this thread.
