@@ -44,7 +44,17 @@ class ServiceTests(unittest.TestCase):
         ok = self.client.post(f"/approvals/{approval_id}", json={"decision": "approve", "by": "Shadid", "reason": "matches"})
         self.assertEqual(ok.json()["status"], "approved")
 
-
+    def test_thread_detail_keeps_every_agent_run(self):
+        result = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-004")).json()
+        detail = self.client.get(f"/threads/{result['correlation']['thread_id']}").json()
+        run = next(r for r in detail["runs"] if r["signal_id"] == "SIG-004")
+        self.assertEqual(run["status"], "awaiting_approval")
+        senders = {e["sender"] for e in run["trace"]}
+        for agent in ["Correlator", "Change Attributor", "Narrator", "Grounding Validator", "Action Drafter"]:
+            self.assertIn(agent, senders)
+        self.assertIn(result["approval_id"], [p["proposal_id"] for p in detail["approvals"]])
+        self.assertEqual(self.client.get("/threads/THR-999").status_code, 404)
+        
     def test_threads_and_approvals_survive_a_restart(self):
         approval_id = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-003")).json()["approval_id"]
         self.client.post(f"/approvals/{approval_id}", json={"decision": "reject", "by": "Shadid", "reason": "test"})

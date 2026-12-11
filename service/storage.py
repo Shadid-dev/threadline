@@ -42,6 +42,7 @@ class Database:
         id_column = "INTEGER PRIMARY KEY" if self.kind == "sqlite" else "BIGSERIAL PRIMARY KEY"
         self._run("CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self._run(f"CREATE TABLE IF NOT EXISTS audit_log (id {id_column}, entry TEXT NOT NULL)")
+        self._run(f"CREATE TABLE IF NOT EXISTS runs (id {id_column}, thread_id TEXT NOT NULL, record TEXT NOT NULL)")
 
     def _run(self, sql, params=()):
         """Run one statement and save it. SQL is written with ?; Postgres gets %s."""
@@ -66,6 +67,14 @@ class Database:
 
     def audit_entries(self):
         return [json.loads(r[0]) for r in self._run("SELECT entry FROM audit_log ORDER BY id").fetchall()]
+
+    def add_run(self, record):
+        """One row per processed signal with everything the agents produced. Append-only, like the audit log."""
+        self._run("INSERT INTO runs (thread_id, record) VALUES (?, ?)", (record["thread_id"], json.dumps(record)))
+
+    def runs(self, thread_id):
+        rows = self._run("SELECT record FROM runs WHERE thread_id = ? ORDER BY id", (thread_id,)).fetchall()
+        return [json.loads(r[0]) for r in rows]
 
 
 class DbThreadStore(ThreadStore):
@@ -96,3 +105,6 @@ class DbApprovalQueue(ApprovalQueue):
 
     def _audit(self, entry):
         self.db.append_audit(entry)
+
+    def for_thread(self, thread_id):
+        return [p for p in self._load() if p["thread_id"] == thread_id]

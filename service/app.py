@@ -8,6 +8,7 @@ Then open http://127.0.0.1:8000/docs to try every endpoint in the browser.
 from __future__ import annotations
 import os
 import threading
+from datetime import datetime, timezone
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from pydantic import BaseModel
@@ -49,19 +50,39 @@ def health():
     return {"status": "ok", "narrator": narrator_mode, "threads": len(STORE.threads)}
 
 
+def process(signal: dict) -> dict:
+    """Run the five agents on one signal and keep what each of them produced (for the dashboard)."""
+    with LOCK:
+        output = SYSTEM.run(signal)
+        correlation = output["result"]["correlation"]
+        if correlation:                      # None only when a guardrail stopped the Correlator
+            DB.add_run({"thread_id": correlation["thread_id"], "signal_id": signal["signal_id"],
+                        "received_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        "status": output["result"]["status"],
+                        "result": output["result"], "trace": output["trace"]})
+    return output["result"]
+
+
 @app.post("/signals")
 def post_signal(signal: Signal):
-    with LOCK:
-        try:
-            output = SYSTEM.run(signal.model_dump())
-        except ValueError as exc:            # G1 rejected the signal; nothing was stored
-            raise HTTPException(status_code=422, detail=str(exc))
-    return output["result"]
+    try:
+        return process(signal.model_dump())
+    except ValueError as exc:                # G1 rejected the signal; nothing was stored
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.get("/threads")
 def list_threads():
     return STORE.threads
+
+
+@app.get("/threads/{thread_id}")
+def thread_detail(thread_id: str):
+    """One thread with every agent run and every proposal: what the dashboard shows."""
+    thread = next((t for t in STORE.threads if t["thread_id"] == thread_id), None)
+    if thread is None:
+        raise HTTPException(status_code=404, detail=f"unknown thread {thread_id}")
+    return {"thread": thread, "runs": DB.runs(thread_id), "approvals": QUEUE.for_thread(thread_id)}
 
 
 @app.get("/approvals")
@@ -76,12 +97,6 @@ def decide(proposal_id: str, decision: Decision):
             return QUEUE.decide(proposal_id, decision.decision, decision.by, decision.reason)
     except ApprovalError as exc:             # H2 refused the decision; nothing changed
         raise HTTPException(status_code=409, detail=str(exc))
-
-
-def process_github_signal(signal: dict) -> None:
-    """Runs in a worker thread after GitHub already has its reply."""
-    with LOCK:
-        SYSTEM.run(signal)
 
 
 @app.post("/ingest/github", status_code=202)
@@ -102,5 +117,5 @@ async def ingest_github(request: Request, background: BackgroundTasks):
     signal = github_push_signal(await request.json())
     if signal is None:
         return {"ok": True, "ignored": "not a push to main of a known repository"}
-    background.add_task(process_github_signal, signal)
+    background.add_task(process, signal)      # runs in a worker thread after the reply
     return {"ok": True, "accepted": signal["signal_id"]}
