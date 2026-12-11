@@ -109,3 +109,4 @@ class ThreadLinePipeline(Orchestrator):
             result["approval_id"] = self.queue.submit(thread["thread_id"], proposal, guards)
             self.emit("Manager", "queued_for_approval", {"approval_id": result["approval_id"]})
         return self.finish(result)
+
