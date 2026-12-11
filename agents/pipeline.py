@@ -77,9 +77,12 @@ class ThreadLinePipeline(Orchestrator):
             verdict = self.grounding_validator.review(narration["summary"], evidence)
             self.emit("Grounding Validator", "verdict", verdict)
         result["validation"] = verdict
+        # Signals that try to give orders to the agents (G2). They stay in the thread as evidence only.
+        flagged = [s["signal_id"] for s in thread["signals"].values() if check_injection(s["content"])]
         if not verdict["approved"]:
             self.emit("Manager", "escalate", {"reason": "summary rejected twice"})
-            result["review_reason"] = "summary_rejected"
+            # When every signal is flagged no valid summary is possible, so the real reason is the G2 flag.
+            result["review_reason"] = "injection_flagged" if flagged else "summary_rejected"
             return self.finish(result)
         result["summary"] = narration
         # G7: a quoted signal may claim a cause nobody verified; show the reviewer.
@@ -87,13 +90,11 @@ class ThreadLinePipeline(Orchestrator):
         guards["cause_words"] = check_cause_words(claims_text)
 
         # No action for a thread where any signal tries to give orders (G2) or the service is unknown.
-        flagged = [s["signal_id"] for s in thread["signals"].values() if check_injection(s["content"])]
         if flagged or decision["requires_review"]:
             self.emit("Manager", "skip_action_drafter",
                       {"reason": "possible prompt injection" if flagged else "service missing", "signals": flagged})
             result["review_reason"] = "injection_flagged" if flagged else "missing_service"
             return self.finish(result)
-
         drafting = action_drafter.draft(thread, result["attribution"])
         self.emit("Action Drafter", "proposal", {"prompt": drafting["prompt"], "draft": drafting["draft"]})
         result["action"] = drafting["draft"]

@@ -2,15 +2,18 @@
 
 Run locally from the repository root:
     python3 -m uvicorn service.app:app --reload
-Then open http://127.0.0.1:8000/docs to try every endpoint in the browser.
+Then open http://127.0.0.1:8000/dashboard for the dashboard,
+or http://127.0.0.1:8000/docs to try every endpoint in the browser.
 """
 
 from __future__ import annotations
 import os
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from lab4.approval import ApprovalError
@@ -37,12 +40,12 @@ class Signal(BaseModel):
     content: str
 
 
-
 class Decision(BaseModel):
     """A responder's answer to a pending proposal (H2: name and reason are required)."""
     decision: str     # "approve" or "reject"
     by: str
     reason: str
+
 
 @app.get("/health")
 def health():
@@ -92,6 +95,24 @@ def thread_detail(thread_id: str):
     return {"thread": thread, "runs": DB.runs(thread_id), "approvals": QUEUE.for_thread(thread_id)}
 
 
+@app.get("/overview")
+def overview():
+    """One row per thread for the dashboard's thread list, most recent activity first."""
+    rows = []
+    for thread in STORE.threads:
+        runs = [r for r in DB.runs(thread["thread_id"]) if r["status"] != "duplicate_ignored"]
+        last = runs[-1]["result"] if runs else {}
+        status = last.get("status", "no_run_recorded")
+        decided = next((p for p in QUEUE.for_thread(thread["thread_id"])
+                        if p["proposal_id"] == last.get("approval_id")), {})
+        if status == "awaiting_approval" and decided.get("status") in {"approved", "rejected", "superseded"}:
+            status = decided["status"]           # the person (or a newer proposal) already answered it
+        rows.append({"thread_id": thread["thread_id"], "service": thread["service"],
+                     "last_activity": thread["last_activity"], "signals": len(thread["signals"]),
+                     "status": status, "review_reason": last.get("review_reason")})
+    return sorted(rows, key=lambda r: datetime.fromisoformat(r["last_activity"]), reverse=True)
+
+
 @app.get("/approvals")
 def pending_approvals():
     return QUEUE.pending()
@@ -126,3 +147,17 @@ async def ingest_github(request: Request, background: BackgroundTasks):
         return {"ok": True, "ignored": "not a push to main of a known repository"}
     background.add_task(process, signal)      # runs in a worker thread after the reply
     return {"ok": True, "accepted": signal["signal_id"]}
+
+
+DASHBOARD = Path(__file__).with_name("dashboard.html")
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    return RedirectResponse("/dashboard")
+
+
+@app.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
+def dashboard():
+    """The one page dashboard (v2.0 report, Section 5.3). It reads the API and sends only human decisions."""
+    return DASHBOARD.read_text(encoding="utf-8")

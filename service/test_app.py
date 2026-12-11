@@ -77,6 +77,19 @@ class ServiceTests(unittest.TestCase):
         late = self.client.post(f"/approvals/{first}", json={"decision": "approve", "by": "Shadid", "reason": "late"})
         self.assertEqual(late.status_code, 409)
 
+    def test_dashboard_page_and_overview(self):
+        page = self.client.get("/dashboard")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("text/html", page.headers["content-type"])
+        self.assertIn("ThreadLine", page.text)
+        result = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-009")).json()
+        thread_id = result["correlation"]["thread_id"]
+        row = next(r for r in self.client.get("/overview").json() if r["thread_id"] == thread_id)
+        self.assertEqual(row["status"], "awaiting_approval")
+        self.client.post(f"/approvals/{result['approval_id']}", json={"decision": "approve", "by": "Shadid", "reason": "ok"})
+        row = next(r for r in self.client.get("/overview").json() if r["thread_id"] == thread_id)
+        self.assertEqual(row["status"], "approved")
+
     def test_threads_and_approvals_survive_a_restart(self):
         approval_id = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-003")).json()["approval_id"]
         self.client.post(f"/approvals/{approval_id}", json={"decision": "reject", "by": "Shadid", "reason": "test"})
