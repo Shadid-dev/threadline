@@ -95,6 +95,7 @@ class ThreadLinePipeline(Orchestrator):
                       {"reason": "possible prompt injection" if flagged else "service missing", "signals": flagged})
             result["review_reason"] = "injection_flagged" if flagged else "missing_service"
             return self.finish(result)
+
         drafting = action_drafter.draft(thread, result["attribution"])
         self.emit("Action Drafter", "proposal", {"prompt": drafting["prompt"], "draft": drafting["draft"]})
         result["action"] = drafting["draft"]
