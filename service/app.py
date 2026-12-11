@@ -54,13 +54,20 @@ def process(signal: dict) -> dict:
     """Run the five agents on one signal and keep what each of them produced (for the dashboard)."""
     with LOCK:
         output = SYSTEM.run(signal)
-        correlation = output["result"]["correlation"]
+        result = output["result"]
+        correlation = result["correlation"]
         if correlation:                      # None only when a guardrail stopped the Correlator
+            withdrawn = []
+            if correlation["state_changed"] and "approval_id" not in result:
+                # New evidence arrived but no new proposal was drafted (for example a G2 flag):
+                # an older pending proposal was based on an older picture, so it is withdrawn.
+                withdrawn = QUEUE.withdraw_pending(correlation["thread_id"],
+                                                   f"new signal {signal['signal_id']} arrived; no new proposal")
             DB.add_run({"thread_id": correlation["thread_id"], "signal_id": signal["signal_id"],
                         "received_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                        "status": output["result"]["status"],
-                        "result": output["result"], "trace": output["trace"]})
-    return output["result"]
+                        "status": result["status"], "withdrawn": withdrawn,
+                        "result": result, "trace": output["trace"]})
+    return result
 
 
 @app.post("/signals")

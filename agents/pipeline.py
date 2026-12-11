@@ -40,18 +40,20 @@ class ThreadLinePipeline(Orchestrator):
                   "redactions": signal.pop("redactions"), "cause_words": []}
         self.emit("Guardrails", "input_check", guards)
         result = {"correlation": None, "attribution": None, "summary": None, "validation": None,
-                  "action": None, "status": "needs_human_review", "executed_actions": [], "guardrails": guards}
+                  "action": None, "status": "needs_human_review", "review_reason": None,
+                  "executed_actions": [], "guardrails": guards}
         try:
             thread, decision = self.correlator.decide(signal, self.store, self.emit)
         except ToolDenied as exc:
             self.emit("Guardrails", "tool_denied", {"agent": "Correlator", "reason": str(exc)})
+            result["review_reason"] = "tool_denied"
             return self.finish(result)
         result["correlation"] = decision
         if decision["decision"] == "duplicate":
             result["status"] = "duplicate_ignored"
             return self.finish(result)
 
-         # A code change on its own is context, not an incident: keep it in the thread,
+        # A code change on its own is context, not an incident: keep it in the thread,
         # run no specialist agent and ask nobody, until a failure signal arrives.
         if all(s["source"] in CHANGE_SOURCES for s in thread["signals"].values()):
             result["status"] = "context_only"
@@ -77,6 +79,7 @@ class ThreadLinePipeline(Orchestrator):
         result["validation"] = verdict
         if not verdict["approved"]:
             self.emit("Manager", "escalate", {"reason": "summary rejected twice"})
+            result["review_reason"] = "summary_rejected"
             return self.finish(result)
         result["summary"] = narration
         # G7: a quoted signal may claim a cause nobody verified; show the reviewer.
@@ -88,6 +91,7 @@ class ThreadLinePipeline(Orchestrator):
         if flagged or decision["requires_review"]:
             self.emit("Manager", "skip_action_drafter",
                       {"reason": "possible prompt injection" if flagged else "service missing", "signals": flagged})
+            result["review_reason"] = "injection_flagged" if flagged else "missing_service"
             return self.finish(result)
 
         drafting = action_drafter.draft(thread, result["attribution"])

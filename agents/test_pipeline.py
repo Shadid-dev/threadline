@@ -61,7 +61,14 @@ class PipelineTests(unittest.TestCase):
         result = self.run_signal(attack)
         self.assertIsNone(result["action"])
         self.assertEqual(result["status"], "needs_human_review")
+        self.assertEqual(result["review_reason"], "injection_flagged")
         self.assertIn("SIG-SL-1", [f["signal_id"] for f in result["summary"]["summary"]["flagged_signals"]])
+
+    def test_missing_service_gets_a_review_reason_and_no_action(self):
+        result = self.run_signal(dict(CRASH, signal_id="SIG-CN-9", service=None))
+        self.assertEqual(result["status"], "needs_human_review")
+        self.assertEqual(result["review_reason"], "missing_service")
+        self.assertIsNone(result["action"])
 
     def test_duplicate_signal_is_ignored(self):
         self.run_signal(CRASH)

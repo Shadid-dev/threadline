@@ -111,19 +111,25 @@ class DbApprovalQueue(ApprovalQueue):
         return [p for p in self._load() if p["thread_id"] == thread_id]
 
     def submit(self, thread_id, action, guardrails):
-        """H1, plus: a newer proposal for a thread replaces that thread's older pending ones.
-        Nothing is approved this way. The old drafts are only withdrawn, and H3 records it."""
+        """H1, plus: a newer proposal for a thread replaces that thread's older pending ones."""
         new_id = super().submit(thread_id, action, guardrails)
+        self.withdraw_pending(thread_id, "a newer proposal replaced it", keep=new_id)
+        return new_id
+
+    def withdraw_pending(self, thread_id, reason, keep=None):
+        """Mark the thread's pending proposals superseded and log each one (H3).
+        Nothing is approved this way; a withdrawn draft can no longer be approved."""
         items = self._load()
         replaced = [p for p in items
-                    if p["thread_id"] == thread_id and p["status"] == "pending" and p["proposal_id"] != new_id]
+                    if p["thread_id"] == thread_id and p["status"] == "pending" and p["proposal_id"] != keep]
         for p in replaced:
             p["status"] = "superseded"
-            p["superseded_by"] = new_id
-        self._save(items)
+            p["superseded_by"] = keep
+            p["superseded_reason"] = reason
+        if replaced:
+            self._save(items)
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         for p in replaced:
             self._audit({"time": now, "proposal_id": p["proposal_id"], "event": "superseded",
-                         "by": "Supervisor", "replaced_by": new_id})
-        return new_id
-
+                         "by": "Supervisor", "replaced_by": keep, "reason": reason})
+        return [p["proposal_id"] for p in replaced]
