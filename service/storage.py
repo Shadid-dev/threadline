@@ -13,6 +13,7 @@ import copy
 import json
 import os
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 from lab4.approval import ApprovalQueue
@@ -108,3 +109,20 @@ class DbApprovalQueue(ApprovalQueue):
 
     def for_thread(self, thread_id):
         return [p for p in self._load() if p["thread_id"] == thread_id]
+
+    def submit(self, thread_id, action, guardrails):
+        """H1, plus: a newer proposal for a thread replaces that thread's older pending ones.
+        Nothing is approved this way. The old drafts are only withdrawn, and H3 records it."""
+        new_id = super().submit(thread_id, action, guardrails)
+        items = self._load()
+        replaced = [p for p in items
+                    if p["thread_id"] == thread_id and p["status"] == "pending" and p["proposal_id"] != new_id]
+        for p in replaced:
+            p["status"] = "superseded"
+            p["superseded_by"] = new_id
+        self._save(items)
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        for p in replaced:
+            self._audit({"time": now, "proposal_id": p["proposal_id"], "event": "superseded",
+                         "by": "Supervisor", "replaced_by": new_id})
+        return new_id

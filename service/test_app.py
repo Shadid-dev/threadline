@@ -54,6 +54,18 @@ class ServiceTests(unittest.TestCase):
             self.assertIn(agent, senders)
         self.assertIn(result["approval_id"], [p["proposal_id"] for p in detail["approvals"]])
         self.assertEqual(self.client.get("/threads/THR-999").status_code, 404)
+
+    def test_newer_proposal_replaces_the_older_pending_one(self):
+        first = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-005")).json()["approval_id"]
+        second = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-006",
+                                                        content="Checkout error rate 25 percent")).json()["approval_id"]
+        pending = [p["proposal_id"] for p in self.client.get("/approvals").json()]
+        self.assertIn(second, pending)
+        self.assertNotIn(first, pending)
+        late = self.client.post(f"/approvals/{first}", json={"decision": "approve", "by": "Shadid", "reason": "late"})
+        self.assertEqual(late.status_code, 409)          # a withdrawn draft can no longer be approved
+        events = [e["event"] for e in service.DB.audit_entries() if e["proposal_id"] == first]
+        self.assertEqual(events, ["submitted", "superseded"])
         
     def test_threads_and_approvals_survive_a_restart(self):
         approval_id = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-003")).json()["approval_id"]

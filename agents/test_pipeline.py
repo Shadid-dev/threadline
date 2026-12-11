@@ -47,7 +47,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result["status"], "context_only")
         self.assertIsNone(result["summary"])
         self.assertEqual(self.queue.pending(), [])
-        
+
     def test_queued_proposal_can_be_approved_by_a_named_person(self):
         approval_id = self.run_signal(CRASH)["approval_id"]
         decided = self.queue.decide(approval_id, "approve", "Shadid", "evidence matches")
