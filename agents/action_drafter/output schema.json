@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ThreadLine Action Drafter Output",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "thread_id",
+    "service",
+    "status",
+    "confidence",
+    "summary",
+    "summary_signal_ids",
+    "actions",
+    "message",
+    "missing_data",
+    "signal_ids",
+    "human_approval_required",
+    "execution_state"
+  ],
+  "properties": {
+    "thread_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "service": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "ready_for_review",
+        "needs_information",
+        "insufficient_evidence"
+      ]
+    },
+    "confidence": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary_signal_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action_id",
+          "kind",
+          "proposal",
+          "rationale",
+          "signal_ids"
+        ],
+        "properties": {
+          "action_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "investigate",
+              "clarify",
+              "mitigate"
+            ]
+          },
+          "proposal": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 1
+          },
+          "signal_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "message": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "signal_ids"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "signal_ids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true,
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "missing_data": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "signal_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "human_approval_required": {
+      "const": true
+    },
+    "execution_state": {
+      "const": "draft_only"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "insufficient_evidence"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "confidence": {
+            "const": "low"
+          },
+          "summary": {
+            "const": "Insufficient incident evidence supplied."
+          },
+          "summary_signal_ids": {
+            "maxItems": 0
+          },
+          "actions": {
+            "maxItems": 0
+          },
+          "message": {
+            "type": "null"
+          },
+          "signal_ids": {
+            "maxItems": 0
+          },
+          "missing_data": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "needs_information"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "missing_data": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ready_for_review"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "missing_data": {
+            "maxItems": 0
+          },
+          "actions": {
+            "minItems": 1
+          },
+          "message": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "text",
+              "signal_ids"
+            ],
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "signal_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true,
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

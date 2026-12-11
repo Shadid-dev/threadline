@@ -1,0 +1,43 @@
+[
+  {
+    "name": "inspect_thread",
+    "description": "Read and validate only the bound incident snapshot.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "thread_id"
+      ]
+    }
+  },
+  {
+    "name": "check_response_prerequisites",
+    "description": "Check trusted rollback prerequisites without performing a rollback.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "response": {
+          "type": "string",
+          "enum": [
+            "rollback"
+          ]
+        }
+      },
+      "required": [
+        "thread_id",
+        "response"
+      ]
+    }
+  }
+]
