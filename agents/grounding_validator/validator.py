@@ -6,6 +6,10 @@ from google import genai
 from google.genai import types
 from lab4.guardrails import check_cause_words
 
+# Text in "double" or 'single' quotes. A single quote counts only when it is not inside a
+# word, so the apostrophe in "cartnow's" is not mistaken for a quote.
+QUOTED = r'"([^"]+)"|(?<![A-Za-z])\'([^\']+)\'(?![A-Za-z])'
+
 load_dotenv()
 
 
@@ -191,10 +195,11 @@ Operational Rules:
             if repeated:
                 errors.append(f"{label}: repeated citation {', '.join(repeated)}")
             text = claim.get("text", "")
-            for quote in re.findall(r'"([^"]+)"', text):
+            for match in re.finditer(QUOTED, text):
+                quote = match.group(1) or match.group(2)
                 if not any(quote in contents.get(sid, "") for sid in ids):
                     errors.append(f'{label}: quote "{quote}" is not exactly in its cited signals')
-            cause_words = check_cause_words(re.sub(r'"[^"]*"', "", text))
+            cause_words = check_cause_words(re.sub(QUOTED, "", text))
             if cause_words:
                 errors.append(f"{label}: states a cause ({', '.join(cause_words)}); only a human can decide that")
         return {"approved": not errors, "errors": errors}

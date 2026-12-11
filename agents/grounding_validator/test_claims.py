@@ -54,6 +54,14 @@ class GroundingValidatorTests(unittest.TestCase):
         self.assertFalse(stated["approved"])
         self.assertTrue(quoted["approved"], quoted["errors"])
 
+    def test_single_quotes_are_checked_but_apostrophes_are_not_quotes(self):
+        exact = self.validator.check_claims(summary(("The push message was 'Simplify discount calculation'", ["SIG-GH-1"])), EVIDENCE)
+        altered = self.validator.check_claims(summary(("The push message was 'Remove discount calculation'", ["SIG-GH-1"])), EVIDENCE)
+        apostrophe = self.validator.check_claims(summary(("cartnow's cart returned a 500 error", ["SIG-CN-1"])), EVIDENCE)
+        self.assertTrue(exact["approved"], exact["errors"])
+        self.assertFalse(altered["approved"])
+        self.assertTrue(apostrophe["approved"], apostrophe["errors"])
+
     def test_llm_judge_is_skipped_without_a_key(self):
         result = self.validator.review(summary(), EVIDENCE, use_llm=True)
         self.assertIsNone(result["llm_judge"])
