@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import threading
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from lab4.approval import ApprovalError
@@ -78,9 +78,18 @@ def decide(proposal_id: str, decision: Decision):
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@app.post("/ingest/github")
-async def ingest_github(request: Request):
-    """GitHub webhook. Only signed push events for a known repository become signals."""
+def process_github_signal(signal: dict) -> None:
+    """Runs in a worker thread after GitHub already has its reply."""
+    with LOCK:
+        SYSTEM.run(signal)
+
+
+@app.post("/ingest/github", status_code=202)
+async def ingest_github(request: Request, background: BackgroundTasks):
+    """GitHub webhook. Only signed push events for a known repository become signals.
+
+    GitHub waits at most 10 seconds for a reply, so the agents run after the reply is sent.
+    """
     body = await request.body()
     secret = os.getenv("GITHUB_WEBHOOK_SECRET", "")
     if not verify_github_signature(secret, body, request.headers.get("X-Hub-Signature-256")):
@@ -93,6 +102,5 @@ async def ingest_github(request: Request):
     signal = github_push_signal(await request.json())
     if signal is None:
         return {"ok": True, "ignored": "not a push to main of a known repository"}
-    with LOCK:
-        output = SYSTEM.run(signal)
-    return output["result"]
+    background.add_task(process_github_signal, signal)
+    return {"ok": True, "accepted": signal["signal_id"]}

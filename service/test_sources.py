@@ -52,8 +52,18 @@ class GitHubSourceTests(unittest.TestCase):
         ok = client.post("/ingest/github", content=body,
                          headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": signed(body),
                                   "Content-Type": "application/json"})
-        self.assertEqual(ok.status_code, 200)
-        self.assertIn(ok.json()["correlation"]["decision"], {"create", "attach"})
+        self.assertEqual(ok.status_code, 202)
+        self.assertEqual(ok.json()["accepted"], "SIG-GH-3d20028")
+        # The test client waits for background work, so the push is already in a thread.
+        holders = [t for t in client.get("/threads").json() if "SIG-GH-3d20028" in t["signals"]]
+        self.assertEqual(len(holders), 1)
+        # GitHub's Redeliver button sends the same push again: still exactly one copy.
+        again = client.post("/ingest/github", content=body,
+                            headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": signed(body),
+                                     "Content-Type": "application/json"})
+        self.assertEqual(again.status_code, 202)
+        holders = [t for t in client.get("/threads").json() if "SIG-GH-3d20028" in t["signals"]]
+        self.assertEqual(len(holders), 1)
 
     def test_ping_is_answered(self):
         client = TestClient(service.app)
