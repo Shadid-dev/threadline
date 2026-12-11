@@ -28,6 +28,7 @@ class Database:
 
     def __init__(self, url: str | None = None):
         url = url or os.getenv("DATABASE_URL") or "sqlite:///service_data/threadline.db"
+        self.url = url
         self.kind = "postgres" if url.startswith(("postgres://", "postgresql://")) else "sqlite"
         if self.kind == "sqlite":
             if not url.startswith("sqlite:///"):

@@ -49,7 +49,7 @@ class ServiceTests(unittest.TestCase):
         approval_id = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-003")).json()["approval_id"]
         self.client.post(f"/approvals/{approval_id}", json={"decision": "reject", "by": "Shadid", "reason": "test"})
         # A "restart": brand-new objects that only share the database file.
-        db = Database(os.environ["DATABASE_URL"])
+        db = Database(service.DB.url)
         self.assertEqual([t["thread_id"] for t in DbThreadStore(db).threads], ["THR-001"])
         proposal = next(p for p in DbApprovalQueue(db)._load() if p["proposal_id"] == approval_id)
         self.assertEqual(proposal["status"], "rejected")
