@@ -8,13 +8,13 @@ Then open http://127.0.0.1:8000/docs to try every endpoint in the browser.
 from __future__ import annotations
 import os
 import threading
-import threading
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from lab4.approval import ApprovalError
 from agents.pipeline import ThreadLinePipeline
+from service.sources import github_push_signal, verify_github_signature
 from service.storage import Database, DbApprovalQueue, DbThreadStore
 
 app = FastAPI(title="ThreadLine", description="Shared incident context for responders and agents.")
@@ -76,3 +76,23 @@ def decide(proposal_id: str, decision: Decision):
             return QUEUE.decide(proposal_id, decision.decision, decision.by, decision.reason)
     except ApprovalError as exc:             # H2 refused the decision; nothing changed
         raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/ingest/github")
+async def ingest_github(request: Request):
+    """GitHub webhook. Only signed push events for a known repository become signals."""
+    body = await request.body()
+    secret = os.getenv("GITHUB_WEBHOOK_SECRET", "")
+    if not verify_github_signature(secret, body, request.headers.get("X-Hub-Signature-256")):
+        raise HTTPException(status_code=401, detail="invalid or missing GitHub signature")
+    event = request.headers.get("X-GitHub-Event")
+    if event == "ping":
+        return {"ok": True, "message": "pong"}
+    if event != "push":
+        return {"ok": True, "ignored": f"event {event}"}
+    signal = github_push_signal(await request.json())
+    if signal is None:
+        return {"ok": True, "ignored": "not a push to main of a known repository"}
+    with LOCK:
+        output = SYSTEM.run(signal)
+    return output["result"]
