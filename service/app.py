@@ -4,15 +4,17 @@ Run locally from the repository root:
     python3 -m uvicorn service.app:app --reload
 Then open http://127.0.0.1:8000/docs to try every endpoint in the browser.
 """
-from __future__ import annotations
 
+from __future__ import annotations
+import os
+import threading
 import threading
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from lab4.approval import ApprovalError
-from lab4.system import OfflineBackend, Orchestrator
+from agents.pipeline import ThreadLinePipeline
 from service.storage import Database, DbApprovalQueue, DbThreadStore
 
 app = FastAPI(title="ThreadLine", description="Shared incident context for responders and agents.")
@@ -21,7 +23,7 @@ app = FastAPI(title="ThreadLine", description="Shared incident context for respo
 DB = Database()                      # DATABASE_URL, or a local SQLite file by default
 STORE = DbThreadStore(DB)
 QUEUE = DbApprovalQueue(DB)
-SYSTEM = Orchestrator(mode="dynamic", backend=OfflineBackend(), store=STORE, queue=QUEUE)
+SYSTEM = ThreadLinePipeline(store=STORE, queue=QUEUE)   # all five agents
 LOCK = threading.Lock()   # one signal at a time, so two requests never edit the store together
 
 
@@ -43,7 +45,8 @@ class Decision(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "backend": SYSTEM.backend.name, "threads": len(STORE.threads)}
+    narrator_mode = "gemini" if os.getenv("GEMINI_API_KEY") else "rules"
+    return {"status": "ok", "narrator": narrator_mode, "threads": len(STORE.threads)}
 
 
 @app.post("/signals")

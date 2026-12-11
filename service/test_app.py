@@ -2,8 +2,8 @@
 import os
 import tempfile
 import unittest
-
-# Never touch the real database: a fresh SQLite file, or TEST_DATABASE_URL (e.g. a throwaway Postgres).
+os.environ["GEMINI_API_KEY"] = ""   # only for tests never call Gemini; an empty value also stops .env from filling it in
+# Never touch the real database: a fresh SQLite file, or TEST_DATABASE_URL ( a throwaway Postgres).
 os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL") or "sqlite:///" + os.path.join(tempfile.mkdtemp(), "test.db")
 
 from fastapi.testclient import TestClient
