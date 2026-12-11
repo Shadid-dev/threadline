@@ -66,7 +66,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(late.status_code, 409)          # a withdrawn draft can no longer be approved
         events = [e["event"] for e in service.DB.audit_entries() if e["proposal_id"] == first]
         self.assertEqual(events, ["submitted", "superseded"])
-        
+
     def test_threads_and_approvals_survive_a_restart(self):
         approval_id = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-003")).json()["approval_id"]
         self.client.post(f"/approvals/{approval_id}", json={"decision": "reject", "by": "Shadid", "reason": "test"})

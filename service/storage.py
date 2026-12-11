@@ -126,3 +126,4 @@ class DbApprovalQueue(ApprovalQueue):
             self._audit({"time": now, "proposal_id": p["proposal_id"], "event": "superseded",
                          "by": "Supervisor", "replaced_by": new_id})
         return new_id
+
