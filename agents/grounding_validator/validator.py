@@ -1,8 +1,10 @@
 import os
 import json
+import re 
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from lab4.guardrails import check_cause_words
 
 load_dotenv()
 
@@ -165,6 +167,50 @@ Operational Rules:
 
     def decide(self, draft, signals):
         return self.validate(draft, signals)
+        # ---------------------------------------------------------------- ThreadLine pipeline
+    def check_claims(self, summary: dict, evidence: list[dict]) -> dict:
+        """Rule checks on the Narrator's summary (headline + claims). No model call.
 
+        Rejects: unknown signal IDs, a repeated citation inside one claim, a quote that is
+        not exactly in its cited signals, citing a signal flagged as an embedded
+        instruction, and cause words outside quotes (only a human may decide a cause).
+        """
+        contents = {e["signal_id"]: e["content"] for e in evidence}
+        flagged = {f["signal_id"] for f in summary.get("flagged_signals", [])}
+        items = [("headline", summary["headline"])] if summary.get("headline") else []
+        items += [(f"claim {n}", c) for n, c in enumerate(summary.get("claims", []), start=1)]
+        errors = []
+        for label, claim in items:
+            ids = claim.get("signal_ids", [])
+            for sid in ids:
+                if sid not in contents:
+                    errors.append(f"{label}: unknown signal {sid}")
+                if sid in flagged:
+                    errors.append(f"{label}: cites {sid}, which is flagged as an embedded instruction")
+            repeated = sorted({sid for sid in ids if ids.count(sid) > 1})
+            if repeated:
+                errors.append(f"{label}: repeated citation {', '.join(repeated)}")
+            text = claim.get("text", "")
+            for quote in re.findall(r'"([^"]+)"', text):
+                if not any(quote in contents.get(sid, "") for sid in ids):
+                    errors.append(f'{label}: quote "{quote}" is not exactly in its cited signals')
+            cause_words = check_cause_words(re.sub(r'"[^"]*"', "", text))
+            if cause_words:
+                errors.append(f"{label}: states a cause ({', '.join(cause_words)}); only a human can decide that")
+        return {"approved": not errors, "errors": errors}
+
+    def review(self, summary: dict, evidence: list[dict], use_llm: bool = False) -> dict:
+        """Rules first. If they pass and use_llm is on, Gemini judges each claim as well.
+        A judge that cannot run (no key, quota, retired model) is recorded, never fatal."""
+        result = self.check_claims(summary, evidence)
+        result["llm_judge"] = None
+        if result["approved"] and use_llm and self.client:
+            judge = self.validate_claims([c["text"] for c in summary.get("claims", [])], evidence)
+            result["llm_judge"] = judge
+            failed_to_run = str(judge.get("reasoning", "")).startswith("Validation execution failed")
+            if not failed_to_run and not judge.get("is_grounded", False):
+                result["approved"] = False
+                result["errors"].append("LLM judge: " + str(judge.get("reasoning", "claims not grounded")))
+        return result
 
 GroundingValidatorAgent = GroundingValidator

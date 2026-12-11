@@ -37,7 +37,7 @@ def rules_summary(thread_id: str, evidence: list[dict]) -> dict:
                for e in evidence if check_injection(e["content"])]
     flagged_ids = {f["signal_id"] for f in flagged}
     usable = [e for e in evidence if e["signal_id"] not in flagged_ids]
-    claims = [{"text": f"At {e['timestamp']}, {e['source']} reported on {e['service']}: {e['content']}",
+    claims = [{"text": f"At {e['timestamp']}, {e['source']} reported on {e['service']}: \"{e['content']}\"",
                "signal_ids": [e["signal_id"]], "confidence": "high"} for e in usable]
     if not evidence:
         status, headline = "insufficient_evidence", None
