@@ -40,18 +40,20 @@ class ThreadLinePipeline(Orchestrator):
                   "redactions": signal.pop("redactions"), "cause_words": []}
         self.emit("Guardrails", "input_check", guards)
         result = {"correlation": None, "attribution": None, "summary": None, "validation": None,
-                  "action": None, "status": "needs_human_review", "executed_actions": [], "guardrails": guards}
+                  "action": None, "status": "needs_human_review", "review_reason": None,
+                  "executed_actions": [], "guardrails": guards}
         try:
             thread, decision = self.correlator.decide(signal, self.store, self.emit)
         except ToolDenied as exc:
             self.emit("Guardrails", "tool_denied", {"agent": "Correlator", "reason": str(exc)})
+            result["review_reason"] = "tool_denied"
             return self.finish(result)
         result["correlation"] = decision
         if decision["decision"] == "duplicate":
             result["status"] = "duplicate_ignored"
             return self.finish(result)
 
-         # A code change on its own is context, not an incident: keep it in the thread,
+        # A code change on its own is context, not an incident: keep it in the thread,
         # run no specialist agent and ask nobody, until a failure signal arrives.
         if all(s["source"] in CHANGE_SOURCES for s in thread["signals"].values()):
             result["status"] = "context_only"
@@ -75,8 +77,12 @@ class ThreadLinePipeline(Orchestrator):
             verdict = self.grounding_validator.review(narration["summary"], evidence)
             self.emit("Grounding Validator", "verdict", verdict)
         result["validation"] = verdict
+        # Signals that try to give orders to the agents (G2). They stay in the thread as evidence only.
+        flagged = [s["signal_id"] for s in thread["signals"].values() if check_injection(s["content"])]
         if not verdict["approved"]:
             self.emit("Manager", "escalate", {"reason": "summary rejected twice"})
+            # When every signal is flagged no valid summary is possible, so the real reason is the G2 flag.
+            result["review_reason"] = "injection_flagged" if flagged else "summary_rejected"
             return self.finish(result)
         result["summary"] = narration
         # G7: a quoted signal may claim a cause nobody verified; show the reviewer.
@@ -84,10 +90,10 @@ class ThreadLinePipeline(Orchestrator):
         guards["cause_words"] = check_cause_words(claims_text)
 
         # No action for a thread where any signal tries to give orders (G2) or the service is unknown.
-        flagged = [s["signal_id"] for s in thread["signals"].values() if check_injection(s["content"])]
         if flagged or decision["requires_review"]:
             self.emit("Manager", "skip_action_drafter",
                       {"reason": "possible prompt injection" if flagged else "service missing", "signals": flagged})
+            result["review_reason"] = "injection_flagged" if flagged else "missing_service"
             return self.finish(result)
 
         drafting = action_drafter.draft(thread, result["attribution"])
@@ -103,3 +109,4 @@ class ThreadLinePipeline(Orchestrator):
             result["approval_id"] = self.queue.submit(thread["thread_id"], proposal, guards)
             self.emit("Manager", "queued_for_approval", {"approval_id": result["approval_id"]})
         return self.finish(result)
+
