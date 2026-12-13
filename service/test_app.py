@@ -2,14 +2,18 @@
 import os
 import tempfile
 import unittest
-os.environ["GEMINI_API_KEY"] = ""   # only for tests never call Gemini; an empty value also stops .env from filling it in
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["SLACK_WEBHOOK_URL"] = ""      # tests never post to Slack   # only for tests never call Gemini; an empty value also stops .env from filling it in
 # Never touch the real database: a fresh SQLite file, or TEST_DATABASE_URL ( a throwaway Postgres).
 os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL") or "sqlite:///" + os.path.join(tempfile.mkdtemp(), "test.db")
 
+import httpx
 from fastapi.testclient import TestClient
 
 from service import app as service
+from service.executor import RevertExecutor
 from service.storage import Database, DbApprovalQueue, DbThreadStore
+from service.test_executor import FakeGitHub
 
 SIGNAL = {"signal_id": "SIG-001", "source": "monitor", "service": "checkout",
           "timestamp": "2026-11-17T14:01:00-05:00", "content": "Checkout error rate 18 percent"}
@@ -89,6 +93,37 @@ class ServiceTests(unittest.TestCase):
         self.client.post(f"/approvals/{result['approval_id']}", json={"decision": "approve", "by": "Shadid", "reason": "ok"})
         row = next(r for r in self.client.get("/overview").json() if r["thread_id"] == thread_id)
         self.assertEqual(row["status"], "approved")
+
+    def test_approving_a_rollback_opens_a_revert_pull_request(self):
+        sha = "178a3a3"
+        push = {"signal_id": f"SIG-GH-{sha}", "source": "github", "service": "checkout",
+                "timestamp": "2026-12-11T19:35:02-05:00", "content": f"Push to cartnow main by Shadid-dev: Simplify ({sha})"}
+        crash = {"signal_id": "SIG-CN-193553-ABCD", "source": "cartnow", "service": "checkout",
+                 "timestamp": "2026-12-11T19:35:53-05:00", "content": "500 on /cart: ZeroDivisionError: division by zero"}
+        self.client.post("/signals", json=push)
+        result = self.client.post("/signals", json=crash).json()
+        self.assertEqual(result["action"]["actions"][0]["kind"], "mitigate")
+        original, fake = service.EXECUTOR, FakeGitHub()
+        service.EXECUTOR = RevertExecutor(token="test-token", transport=httpx.MockTransport(fake))
+        try:
+            decided = self.client.post(f"/approvals/{result['approval_id']}",
+                                       json={"decision": "approve", "by": "Shadid", "reason": "push 1 minute before the crash"}).json()
+        finally:
+            service.EXECUTOR = original
+        self.assertEqual(decided["execution"]["status"], "pr_opened")
+        self.assertTrue(decided["executed"])
+        events = [e["event"] for e in service.DB.audit_entries() if e["proposal_id"] == result["approval_id"]]
+        self.assertEqual(events, ["submitted", "approved", "execution_pr_opened"])
+
+    def test_a_fix_push_after_the_crash_withdraws_the_stale_proposal(self):
+        crash = {"signal_id": "SIG-CN-194000-EF01", "source": "cartnow", "service": "checkout",
+                 "timestamp": "2026-11-17T14:02:00-05:00", "content": "500 on /cart: ZeroDivisionError: division by zero"}
+        first = self.client.post("/signals", json=crash).json()["approval_id"]
+        fix = {"signal_id": "SIG-GH-66ef8e3", "source": "github", "service": "checkout",
+               "timestamp": "2026-11-17T14:05:00-05:00", "content": "Push to cartnow main by Shadid-dev: Fix discount (66ef8e3)"}
+        result = self.client.post("/signals", json=fix).json()
+        self.assertEqual(result["status"], "context_only")
+        self.assertNotIn(first, [p["proposal_id"] for p in self.client.get("/approvals").json()])
 
     def test_threads_and_approvals_survive_a_restart(self):
         approval_id = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-003")).json()["approval_id"]

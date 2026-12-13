@@ -1,5 +1,9 @@
 """ThreadLine web service: the existing lab4 pipeline behind an HTTP API.
 
+Signals arrive from CartNow (/signals), GitHub (/ingest/github), Slack (/ingest/slack) and
+Jira (/ingest/jira). An approved rollback is the only action ThreadLine carries out: the
+executor opens a revert pull request, and a person merges it on GitHub.
+
 Run locally from the repository root:
     python3 -m uvicorn service.app:app --reload
 Then open http://127.0.0.1:8000/dashboard for the dashboard,
@@ -7,6 +11,7 @@ or http://127.0.0.1:8000/docs to try every endpoint in the browser.
 """
 
 from __future__ import annotations
+import json
 import os
 import threading
 from datetime import datetime, timezone
@@ -18,7 +23,10 @@ from pydantic import BaseModel
 
 from lab4.approval import ApprovalError
 from agents.pipeline import ThreadLinePipeline
-from service.sources import github_push_signal, verify_github_signature
+from service import notify
+from service.executor import RevertExecutor
+from service.sources import (github_push_signal, jira_issue_signal, slack_message_signal, verify_signature,
+                             verify_slack_signature)
 from service.storage import Database, DbApprovalQueue, DbThreadStore
 
 app = FastAPI(title="ThreadLine", description="Shared incident context for responders and agents.")
@@ -29,6 +37,7 @@ STORE = DbThreadStore(DB)
 QUEUE = DbApprovalQueue(DB)
 SYSTEM = ThreadLinePipeline(store=STORE, queue=QUEUE)   # all five agents
 LOCK = threading.Lock()   # one signal at a time, so two requests never edit the store together
+EXECUTOR = RevertExecutor()                              # CARTNOW_GITHUB_TOKEN, or nothing is opened
 
 
 class Signal(BaseModel):
@@ -53,9 +62,15 @@ def health():
     return {"status": "ok", "narrator": narrator_mode, "threads": len(STORE.threads)}
 
 
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
 def process(signal: dict) -> dict:
     """Run the five agents on one signal and keep what each of them produced (for the dashboard)."""
+    received = now()
     with LOCK:
+        started = now()                      # later than received when another signal was being processed
         output = SYSTEM.run(signal)
         result = output["result"]
         correlation = result["correlation"]
@@ -67,9 +82,12 @@ def process(signal: dict) -> dict:
                 withdrawn = QUEUE.withdraw_pending(correlation["thread_id"],
                                                    f"new signal {signal['signal_id']} arrived; no new proposal")
             DB.add_run({"thread_id": correlation["thread_id"], "signal_id": signal["signal_id"],
-                        "received_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        "received_at": received, "started_at": started, "finished_at": now(),
                         "status": result["status"], "withdrawn": withdrawn,
                         "result": result, "trace": output["trace"]})
+    message = notify.run_message(result) if (result["correlation"] or {}).get("state_changed") else None
+    if message:
+        notify.post(message)                 # outside the lock: Slack must never hold up the next signal
     return result
 
 
@@ -122,9 +140,15 @@ def pending_approvals():
 def decide(proposal_id: str, decision: Decision):
     try:
         with LOCK:                           # same lock as /signals: one writer at a time
-            return QUEUE.decide(proposal_id, decision.decision, decision.by, decision.reason)
+            proposal = QUEUE.decide(proposal_id, decision.decision, decision.by, decision.reason)
+            if proposal["status"] == "approved" and proposal["action"].get("rollback"):
+                # The only action ThreadLine carries out, and only after a named person approved it.
+                proposal = QUEUE.record_execution(proposal_id, EXECUTOR.run(proposal))
     except ApprovalError as exc:             # H2 refused the decision; nothing changed
         raise HTTPException(status_code=409, detail=str(exc))
+    if proposal.get("execution"):
+        notify.post(notify.execution_message(proposal))
+    return proposal
 
 
 @app.post("/ingest/github", status_code=202)
@@ -135,7 +159,7 @@ async def ingest_github(request: Request, background: BackgroundTasks):
     """
     body = await request.body()
     secret = os.getenv("GITHUB_WEBHOOK_SECRET", "")
-    if not verify_github_signature(secret, body, request.headers.get("X-Hub-Signature-256")):
+    if not verify_signature(secret, body, request.headers.get("X-Hub-Signature-256")):
         raise HTTPException(status_code=401, detail="invalid or missing GitHub signature")
     event = request.headers.get("X-GitHub-Event")
     if event == "ping":
@@ -146,6 +170,40 @@ async def ingest_github(request: Request, background: BackgroundTasks):
     if signal is None:
         return {"ok": True, "ignored": "not a push to main of a known repository"}
     background.add_task(process, signal)      # runs in a worker thread after the reply
+    return {"ok": True, "accepted": signal["signal_id"]}
+
+
+@app.post("/ingest/slack")
+async def ingest_slack(request: Request, background: BackgroundTasks):
+    """Slack Events API: messages in channels the ThreadLine app was invited to (#incidents).
+
+    Slack waits at most 3 seconds for a reply, so the agents run after the reply is sent.
+    """
+    body = await request.body()
+    if not verify_slack_signature(os.getenv("SLACK_SIGNING_SECRET", ""), body,
+                                  request.headers.get("X-Slack-Request-Timestamp"),
+                                  request.headers.get("X-Slack-Signature")):
+        raise HTTPException(status_code=401, detail="invalid or missing Slack signature")
+    payload = json.loads(body)
+    if payload.get("type") == "url_verification":
+        return {"challenge": payload.get("challenge")}       # Slack's one time check of this address
+    signal = slack_message_signal(payload)
+    if signal is None:
+        return {"ok": True, "ignored": "not a new message from a person"}
+    background.add_task(process, signal)
+    return {"ok": True, "accepted": signal["signal_id"]}
+
+
+@app.post("/ingest/jira", status_code=202)
+async def ingest_jira(request: Request, background: BackgroundTasks):
+    """Jira webhook for new tickets. Jira waits at most 5 seconds, so the agents run after the reply."""
+    body = await request.body()
+    if not verify_signature(os.getenv("JIRA_WEBHOOK_SECRET", ""), body, request.headers.get("X-Hub-Signature")):
+        raise HTTPException(status_code=401, detail="invalid or missing Jira signature")
+    signal = jira_issue_signal(json.loads(body))
+    if signal is None:
+        return {"ok": True, "ignored": "not a new ticket"}
+    background.add_task(process, signal)
     return {"ok": True, "accepted": signal["signal_id"]}
 
 

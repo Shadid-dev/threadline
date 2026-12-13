@@ -4,16 +4,21 @@ import hmac
 import json
 import os
 import tempfile
+import time
 import unittest
 
 os.environ["GEMINI_API_KEY"] = ""          # tests never call Gemini
 os.environ["GITHUB_WEBHOOK_SECRET"] = "test-secret"
+os.environ["SLACK_SIGNING_SECRET"] = "slack-secret"
+os.environ["JIRA_WEBHOOK_SECRET"] = "jira-secret"
+os.environ["SLACK_WEBHOOK_URL"] = ""       # tests never post to Slack
 os.environ.setdefault("DATABASE_URL", "sqlite:///" + os.path.join(tempfile.mkdtemp(), "test.db"))
 
 from fastapi.testclient import TestClient
 
 from service import app as service
-from service.sources import github_push_signal, verify_github_signature
+from service.sources import (github_push_signal, jira_issue_signal, slack_message_signal, verify_github_signature,
+                             verify_slack_signature)
 
 PUSH = {"ref": "refs/heads/main",
         "repository": {"name": "cartnow", "pushed_at": 1797009000},
@@ -74,6 +79,77 @@ class GitHubSourceTests(unittest.TestCase):
         reply = client.post("/ingest/github", content=body,
                             headers={"X-GitHub-Event": "ping", "X-Hub-Signature-256": signed(body)})
         self.assertEqual(reply.json()["message"], "pong")
+
+
+def slack_headers(body: bytes, secret="slack-secret", when=None):
+    timestamp = str(int(when or time.time()))
+    digest = hmac.new(secret.encode(), b"v0:" + timestamp.encode() + b":" + body, hashlib.sha256).hexdigest()
+    return {"X-Slack-Request-Timestamp": timestamp, "X-Slack-Signature": "v0=" + digest, "Content-Type": "application/json"}
+
+
+MESSAGE = {"type": "event_callback", "event": {"type": "message", "channel": "C1", "user": "U1",
+                                               "text": "Is checkout down for anyone else?", "ts": "1797012345.678900"}}
+TICKET = {"webhookEvent": "jira:issue_created", "timestamp": 1797012400000,
+          "issue": {"key": "SUP-12", "fields": {"summary": "Customer cannot pay at checkout",
+                                                "description": "The cart page shows an error after adding a product."}}}
+
+
+class SlackSourceTests(unittest.TestCase):
+    def test_message_from_a_person_becomes_a_signal(self):
+        signal = slack_message_signal(MESSAGE)
+        self.assertEqual(signal["signal_id"], "SIG-SL-1797012345-678900")
+        self.assertEqual(signal["service"], "checkout")
+        self.assertEqual(signal["content"], "Is checkout down for anyone else?")
+
+    def test_bot_posts_edits_and_joins_are_ignored(self):
+        bot = {"type": "event_callback", "event": dict(MESSAGE["event"], bot_id="B1")}
+        edit = {"type": "event_callback", "event": dict(MESSAGE["event"], subtype="message_changed")}
+        self.assertIsNone(slack_message_signal(bot))        # ThreadLine's own posts must never loop back
+        self.assertIsNone(slack_message_signal(edit))
+
+    def test_signature_must_match_and_be_recent(self):
+        body = json.dumps(MESSAGE).encode()
+        h = slack_headers(body)
+        self.assertTrue(verify_slack_signature("slack-secret", body, h["X-Slack-Request-Timestamp"], h["X-Slack-Signature"]))
+        old = slack_headers(body, when=time.time() - 600)
+        self.assertFalse(verify_slack_signature("slack-secret", body, old["X-Slack-Request-Timestamp"], old["X-Slack-Signature"]))
+        wrong = slack_headers(body, secret="other")
+        self.assertFalse(verify_slack_signature("slack-secret", body, wrong["X-Slack-Request-Timestamp"], wrong["X-Slack-Signature"]))
+
+    def test_endpoint_answers_slacks_check_and_accepts_messages(self):
+        client = TestClient(service.app)
+        check = json.dumps({"type": "url_verification", "challenge": "abc123"}).encode()
+        self.assertEqual(client.post("/ingest/slack", content=check, headers=slack_headers(check)).json()["challenge"], "abc123")
+        body = json.dumps(MESSAGE).encode()
+        self.assertEqual(client.post("/ingest/slack", content=body).status_code, 401)
+        ok = client.post("/ingest/slack", content=body, headers=slack_headers(body))
+        self.assertEqual(ok.json()["accepted"], "SIG-SL-1797012345-678900")
+        self.assertTrue(any("SIG-SL-1797012345-678900" in t["signals"] for t in client.get("/threads").json()))
+
+
+class JiraSourceTests(unittest.TestCase):
+    def test_new_ticket_becomes_a_signal(self):
+        signal = jira_issue_signal(TICKET)
+        self.assertEqual(signal["signal_id"], "SIG-JR-SUP-12")
+        self.assertEqual(signal["source"], "jira")
+        self.assertEqual(signal["service"], "checkout")
+        self.assertTrue(signal["content"].startswith("Ticket SUP-12: Customer cannot pay at checkout."))
+
+    def test_document_format_description_and_other_events(self):
+        tree = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Blank page"}]}]}
+        signal = jira_issue_signal({**TICKET, "issue": {"key": "SUP-13", "fields": {"summary": "Help", "description": tree}}})
+        self.assertEqual(signal["content"], "Ticket SUP-13: Help. Blank page")
+        self.assertIsNone(signal["service"])                          # no service named: missing_service review
+        self.assertIsNone(jira_issue_signal(dict(TICKET, webhookEvent="jira:issue_updated")))
+
+    def test_endpoint_rejects_unsigned_and_accepts_signed_tickets(self):
+        client = TestClient(service.app)
+        body = json.dumps(TICKET).encode()
+        self.assertEqual(client.post("/ingest/jira", content=body).status_code, 401)
+        ok = client.post("/ingest/jira", content=body, headers={"X-Hub-Signature": signed(body, "jira-secret"),
+                                                                "Content-Type": "application/json"})
+        self.assertEqual(ok.status_code, 202)
+        self.assertEqual(ok.json()["accepted"], "SIG-JR-SUP-12")
 
 
 if __name__ == "__main__":

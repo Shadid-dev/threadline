@@ -35,8 +35,11 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result["attribution"]["attributed_change_signal_id"], "SIG-GH-1")
         self.assertEqual(result["attribution"]["confidence"], "high")
         self.assertTrue(result["validation"]["approved"], result["validation"]["errors"])
-        self.assertEqual(result["action"]["actions"][0]["kind"], "investigate")
+        self.assertEqual(result["action"]["actions"][0]["kind"], "mitigate")      # trusted runbook + high confidence
         self.assertEqual(result["status"], "awaiting_approval")
+        proposal = self.queue.pending()[0]["action"]
+        self.assertEqual(proposal["rollback"]["change_signal_id"], "SIG-GH-1")
+        self.assertEqual(proposal["rollback"]["repository"], "Shadid-dev/cartnow")
         senders = [e["sender"] for e in self.pipeline.events]
         for agent in ["Correlator", "Change Attributor", "Narrator", "Grounding Validator", "Action Drafter"]:
             self.assertIn(agent, senders)
@@ -47,6 +50,15 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result["status"], "context_only")
         self.assertIsNone(result["summary"])
         self.assertEqual(self.queue.pending(), [])
+
+    def test_push_after_a_crash_is_context_and_drafts_nothing_new(self):
+        self.run_signal(CRASH)
+        fix = dict(PUSH, signal_id="SIG-GH-2", timestamp="2026-12-10T19:20:00-05:00",
+                   content="Push to cartnow main: Fix discount calculation")
+        result = self.run_signal(fix)
+        self.assertEqual(result["correlation"]["decision"], "attach")
+        self.assertEqual(result["status"], "context_only")
+        self.assertEqual(len(self.queue.pending()), 1)          # only the proposal from the crash
 
     def test_queued_proposal_can_be_approved_by_a_named_person(self):
         approval_id = self.run_signal(CRASH)["approval_id"]
