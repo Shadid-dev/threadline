@@ -4,8 +4,9 @@
            -> Change Attributor   (which code change most likely triggered it)
            -> Narrator            (Gemini when available, rules otherwise)
            -> Grounding Validator (rejected? one retry with the rules summary)
-           -> Action Drafter      (draft only, never executed)
+           -> Action Drafter      (a draft; a rollback only with a trusted runbook)
            -> approval queue (H1)  -> a named person decides (H2), audit log (H3)
+           -> approved rollback   -> the executor opens a revert pull request (a person merges it)
 
 It reuses the guardrails, Correlator, store and queue of lab4.system.Orchestrator, so the
 Lab 4 behaviour and tests stay unchanged; only the specialist agents are replaced.
@@ -21,6 +22,7 @@ from .action_drafter import adapter as action_drafter
 from .change_attributor import adapter as change_attributor
 from .grounding_validator.validator import GroundingValidator
 from .narrator import adapter as narrator
+from .runbooks import rollback_runbook
 
 CHANGE_SOURCES = {"github"}     # sources that report code changes, not failures
 
@@ -53,11 +55,11 @@ class ThreadLinePipeline(Orchestrator):
             result["status"] = "duplicate_ignored"
             return self.finish(result)
 
-        # A code change on its own is context, not an incident: keep it in the thread,
-        # run no specialist agent and ask nobody, until a failure signal arrives.
-        if all(s["source"] in CHANGE_SOURCES for s in thread["signals"].values()):
+        # A code change is context, not an incident: keep it in the thread and ask nobody.
+        # The agents run when a failure or a report arrives (a crash, an alert, a ticket, a message).
+        if signal["source"] in CHANGE_SOURCES:
             result["status"] = "context_only"
-            self.emit("Manager", "context_only", {"reason": "only code changes so far; waiting for a failure signal"})
+            self.emit("Manager", "context_only", {"reason": "a code change is context; the agents run when a failure or report arrives"})
             return self.finish(result)
 
         # Change Attributor: which code change, if any, most likely triggered this thread.
@@ -96,7 +98,8 @@ class ThreadLinePipeline(Orchestrator):
             result["review_reason"] = "injection_flagged" if flagged else "missing_service"
             return self.finish(result)
 
-        drafting = action_drafter.draft(thread, result["attribution"])
+        runbook = rollback_runbook(thread["service"], result["attribution"])
+        drafting = action_drafter.draft(thread, result["attribution"], runbook)
         self.emit("Action Drafter", "proposal", {"prompt": drafting["prompt"], "draft": drafting["draft"]})
         result["action"] = drafting["draft"]
         result["status"] = "awaiting_approval"
@@ -106,6 +109,10 @@ class ThreadLinePipeline(Orchestrator):
                         "cited_signals": drafting["draft"]["signal_ids"],
                         "missing_data": drafting["draft"]["missing_data"],
                         "requires_human_approval": True}          # G6: checked again by the queue on approval
+            if first.get("kind") == "mitigate" and runbook:
+                # The only action ThreadLine can carry out after approval (see service/executor.py).
+                proposal["rollback"] = {"change_signal_id": runbook["rollback_of"],
+                                        "repository": runbook["repository"], "runbook_id": runbook["runbook_id"]}
             result["approval_id"] = self.queue.submit(thread["thread_id"], proposal, guards)
             self.emit("Manager", "queued_for_approval", {"approval_id": result["approval_id"]})
         return self.finish(result)

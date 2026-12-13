@@ -3,8 +3,8 @@
 The Action Drafter takes one incident snapshot (thread_id, signals, trusted_runbook) and
 a responder prompt, and returns draft actions for human review only. It accepts the
 sources github, sentry, jira, slack and monitor, so ThreadLine's own sources are mapped.
-It is never given a trusted runbook here, so it can never draft a rollback as ready:
-a mitigation stays blocked until a person supplies a verified runbook.
+It only gets a trusted runbook from agents/runbooks.py (written by the team, never taken from a
+signal), so a rollback is drafted only for a service the team has a runbook for.
 """
 from __future__ import annotations
 
@@ -24,14 +24,14 @@ def build_prompt(service: str, attribution: dict | None) -> str:
     return prompt
 
 
-def draft(thread: dict, attribution: dict | None = None) -> dict:
+def draft(thread: dict, attribution: dict | None = None, runbook: dict | None = None) -> dict:
     snapshot = {"thread_id": thread["thread_id"],
                 "signals": [{"signal_id": s["signal_id"],
                              "source": SOURCE_MAP.get(s["source"], s["source"]),
                              "service": s["service"], "timestamp": s["timestamp"],
                              "content": s["content"], "thread_id": thread["thread_id"]}
                             for s in thread["signals"].values()],
-                "trusted_runbook": None}
+                "trusted_runbook": runbook}
     case = {"case_id": thread["thread_id"], "prompt": build_prompt(thread["service"], attribution),
             "input": snapshot}
     result = Coordinator().run(case)      # also validates the output against its JSON schema

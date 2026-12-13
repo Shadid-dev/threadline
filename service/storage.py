@@ -133,3 +133,15 @@ class DbApprovalQueue(ApprovalQueue):
             self._audit({"time": now, "proposal_id": p["proposal_id"], "event": "superseded",
                          "by": "Supervisor", "replaced_by": keep, "reason": reason})
         return [p["proposal_id"] for p in replaced]
+
+    def record_execution(self, proposal_id, execution):
+        """Store what the executor did with an approved proposal, and log it (H3)."""
+        items = self._load()
+        proposal = next(p for p in items if p["proposal_id"] == proposal_id)
+        proposal["execution"] = execution
+        proposal["executed"] = execution["status"] == "pr_opened"
+        self._save(items)
+        details = {k: v for k, v in execution.items() if k != "status"}
+        self._audit({"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "proposal_id": proposal_id,
+                     "event": "execution_" + execution["status"], "by": "ThreadLine executor", **details})
+        return proposal
