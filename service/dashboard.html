@@ -638,7 +638,7 @@ function notice(run) {
 
 function reviewedAfter(data, run) {   // a person recorded a review after this run (POST /threads/{id}/review)
   if (!run) return null;
-  const since = Math.floor(new Date(run.finished_at).getTime() / 1000) * 1000;
+  const since = run.finished_at ? Math.floor(new Date(run.finished_at).getTime() / 1000) * 1000 : 0;   // old runs have no time
   return (data.history || []).filter(h => h.event === "reviewed" && new Date(h.at).getTime() >= since).pop() || null;
 }
 
@@ -676,7 +676,7 @@ function buildNodes(run, approvals) {
 function pipeline(nodes, play) {
   const open = nodes.find(n => n.key === state.open) || nodes[0];
   return `<section class="thread-panel"><h2>How the agents handled the latest signal</h2>
-    <p class="sub">${open.run ? `${esc(open.run.signal_id)}, received ${clock(open.run.received_at)}${took(open.run)}. Select a step to see what it produced.` : "No agent run recorded for this thread yet."}</p>
+    <p class="sub">${open.run ? `${esc(open.run.signal_id)}${open.run.received_at ? `, received ${clock(open.run.received_at)}` : ""}${took(open.run)}. Select a step to see what it produced.` : "No agent run recorded for this thread yet."}</p>
     <div class="scroller"><div class="track ${play ? "play" : ""}" role="tablist">${nodes.map(n => `<button class="node ${n.state}" style="--i:${n.i}" role="tab"
       aria-expanded="${n.key === open.key}" onclick="openNode('${n.key}')"><div class="ring">${n.state === "done" ? "✓" : n.state === "blocked" ? "!" : n.i + 1}</div>
       <strong>${esc(n.name)}</strong><span>${esc(n.line)}</span></button>`).join("")}</div></div>

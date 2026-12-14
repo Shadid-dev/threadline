@@ -254,6 +254,16 @@ class ServiceTests(unittest.TestCase):
         row = next(r for r in self.client.get("/overview").json() if r["thread_id"] == thread_id)
         self.assertEqual(row["status"], "reviewed")
 
+    def test_runs_recorded_before_timings_existed_still_show(self):
+        # Runs stored before Dec 11 have no received_at, started_at or finished_at.
+        result = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-070", source="support", service=None,
+                                                        content="A customer says the payment page is blank")).json()
+        thread_id = result["correlation"]["thread_id"]
+        service.DB.add_run({"thread_id": thread_id, "signal_id": "SIG-070", "status": "needs_human_review",
+                            "withdrawn": [], "result": result, "trace": []})
+        row = next(r for r in self.client.get("/overview").json() if r["thread_id"] == thread_id)
+        self.assertEqual(row["status"], "needs_human_review")
+
     def test_threads_and_approvals_survive_a_restart(self):
         approval_id = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-003")).json()["approval_id"]
         self.client.post(f"/approvals/{approval_id}", json={"decision": "reject", "by": "Shadid", "reason": "test"})
