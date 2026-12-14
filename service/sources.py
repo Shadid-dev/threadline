@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
+import re
 import time
 from datetime import datetime, timezone
 
 # Which product area each repository belongs to.
 REPO_SERVICES = {"cartnow": "checkout"}
+REPO_URLS = {"cartnow": "https://github.com/Shadid-dev/cartnow"}
 KNOWN_SERVICES = sorted(set(REPO_SERVICES.values()))
 
 
@@ -136,3 +139,41 @@ def jira_issue_signal(payload: dict) -> dict | None:
             "service": labelled or guess_service(f"{summary} {description}"),
             "timestamp": when.isoformat(timespec="seconds"),
             "content": content[:500]}
+
+
+# Where a person can open each signal (the dashboard's connection map). Kept beside the signal,
+# not inside it: the 5-field signal that G1 checks stays exactly as it was.
+
+def github_push_link(payload: dict) -> str | None:
+    commit = payload.get("head_commit") or {}
+    return commit.get("url") or None
+
+
+def jira_issue_link(payload: dict) -> str | None:
+    """issue.self is the API address, e.g. https://site.atlassian.net/rest/api/2/issue/10004."""
+    issue = payload.get("issue") or {}
+    api, key = issue.get("self") or "", issue.get("key")
+    return f"{api.split('/rest/')[0]}/browse/{key}" if "/rest/" in api and key else None
+
+
+def slack_message_link(payload: dict) -> str | None:
+    """The message itself when SLACK_WORKSPACE_URL is set (e.g. https://yourteam.slack.com),
+    otherwise the channel it was posted in."""
+    event = payload.get("event") or {}
+    channel, ts, team = event.get("channel"), event.get("ts"), payload.get("team_id")
+    workspace = os.getenv("SLACK_WORKSPACE_URL", "").rstrip("/")
+    if workspace and channel and ts:
+        return f"{workspace}/archives/{channel}/p{ts.replace('.', '')}"
+    if team and channel:
+        return f"https://app.slack.com/client/{team}/{channel}"
+    return None
+
+
+PUSH_CONTENT = re.compile(r"^Push to (\S+) main by \S+: .* \(([0-9a-f]{7})\)$")
+
+
+def fallback_link(signal: dict) -> str | None:
+    """For signals stored before links were kept: a push can still be found from its text."""
+    match = PUSH_CONTENT.match(signal.get("content", "")) if signal.get("source") == "github" else None
+    return f"{REPO_URLS[match[1]]}/commit/{match[2]}" if match and match[1] in REPO_URLS else None
+

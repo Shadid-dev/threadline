@@ -18,8 +18,8 @@ os.environ.setdefault("DATABASE_URL", "sqlite:///" + os.path.join(tempfile.mkdte
 from fastapi.testclient import TestClient
 
 from service import app as service
-from service.sources import (github_push_signal, jira_issue_signal, slack_message_signal, verify_github_signature,
-                             verify_slack_signature)
+from service.sources import (fallback_link, github_push_link, github_push_signal, jira_issue_link, jira_issue_signal,
+                             slack_message_link, slack_message_signal, verify_github_signature, verify_slack_signature)
 
 PUSH = {"ref": "refs/heads/main",
         "repository": {"name": "cartnow", "pushed_at": 1797009000},
@@ -181,6 +181,26 @@ class JiraSourceTests(unittest.TestCase):
                                                                 "Content-Type": "application/json"})
         self.assertEqual(ok.status_code, 202)
         self.assertEqual(ok.json()["accepted"], "SIG-JR-SUP-12")
+
+
+class SourceLinkTests(unittest.TestCase):
+    """Where the dashboard sends a person who selects a dot."""
+
+    def test_commit_ticket_and_message_links(self):
+        push = dict(PUSH, head_commit=dict(PUSH["head_commit"], url="https://github.com/Shadid-dev/cartnow/commit/3d20028"))
+        self.assertEqual(github_push_link(push), "https://github.com/Shadid-dev/cartnow/commit/3d20028")
+        ticket = {**TICKET, "issue": {**TICKET["issue"], "self": "https://site.atlassian.net/rest/api/2/issue/10012"}}
+        self.assertEqual(jira_issue_link(ticket), "https://site.atlassian.net/browse/SUP-12")
+        message = {**MESSAGE, "team_id": "T1", "event": {**MESSAGE["event"], "channel": "C9"}}
+        with mock.patch.dict(os.environ, {"SLACK_WORKSPACE_URL": ""}):
+            self.assertEqual(slack_message_link(message), "https://app.slack.com/client/T1/C9")       # the channel
+        with mock.patch.dict(os.environ, {"SLACK_WORKSPACE_URL": "https://team.slack.com/"}):
+            self.assertEqual(slack_message_link(message), "https://team.slack.com/archives/C9/p1797012345678900")
+
+    def test_old_pushes_are_found_from_their_text(self):
+        old = {"source": "github", "content": "Push to cartnow main by Shadid-dev: testing (7b4a903)"}
+        self.assertEqual(fallback_link(old), "https://github.com/Shadid-dev/cartnow/commit/7b4a903")
+        self.assertIsNone(fallback_link({"source": "cartnow", "content": "500 on /cart"}))
 
 
 if __name__ == "__main__":
