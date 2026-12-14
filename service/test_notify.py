@@ -25,7 +25,7 @@ class SlackNoticeTests(unittest.TestCase):
     def test_notice_connects_the_sources_names_the_push_and_links_to_the_incident(self):
         text = notify.run_message(ROLLBACK, THREAD)
         self.assertEqual(text, "THR-010, checkout incident: 4 signals from GitHub, CartNow, Jira and Slack. "
-                               'Likely trigger: push 7b4a903 by Shadid-dev, "Simplify discount calculation" '
+                               'Likely trigger: GitHub push 7b4a903 by Shadid-dev, "Simplify discount calculation" '
                                "(high confidence). A rollback proposal is waiting for a decision. "
                                "<https://threadline.example/dashboard?thread=THR-010|Open THR-010 in ThreadLine>")
 

@@ -7,7 +7,9 @@ Each signal keeps a link to where it came from (a commit, a ticket, a Slack mess
 incident can be deleted and restored by a named person: nothing is erased, so a thread number
 is never given to another incident. When the agents need a person (no service known, or a G2 flag),
 the person answers on the dashboard: they choose the service (the agents then continue) or record
-their review.
+their review. service/guide.py turns all of it into plain words: readable names for signals, one
+line saying whether a person is needed, whether the incident is solved (resolved incidents move to
+Archived after 24 hours), earlier incidents with the same failure, and a suggested next step.
 
 Run locally from the repository root:
     python3 -m uvicorn service.app:app --reload
@@ -29,7 +31,7 @@ from pydantic import BaseModel
 
 from lab4.approval import ApprovalError
 from agents.pipeline import ThreadLinePipeline
-from service import notify
+from service import guide, notify, suggest
 from service.executor import RevertExecutor
 from service.sources import (KNOWN_SERVICES, fallback_link, github_push_link, github_push_signal, jira_issue_link, jira_issue_signal,
                              slack_bot_ids, slack_message_link, slack_message_signal, verify_signature,
@@ -125,13 +127,53 @@ def process(signal: dict, link: str | None = None) -> dict:
         message = None
         if correlation and correlation.get("state_changed"):
             thread = next((t for t in STORE.threads if t["thread_id"] == correlation["thread_id"]), None)
-            key = notify.notice_key(result, thread)
-            if key and LAST_NOTICE.get(correlation["thread_id"]) != key:
-                LAST_NOTICE[correlation["thread_id"]] = key
-                message = notify.run_message(result, thread)
+            message = notice_for(result, thread)
+        sweep()
     if message:
         notify.post(message)                 # outside the lock: Slack must never hold up the next signal
     return result
+
+
+def remember_related(thread: dict) -> list[dict]:
+    """Earlier incidents with the same failure, worked out once when the first failure arrives,
+    so the list does not change later when the older incidents are archived."""
+    stored = DB.get("related", {})
+    if thread["thread_id"] not in stored and any(s["source"] != "github" for s in thread["signals"].values()):
+        stored[thread["thread_id"]] = guide.related(thread, STORE.threads)
+        DB.put("related", stored)
+    return stored.get(thread["thread_id"], [])
+
+
+def assessment_of(thread: dict) -> dict:
+    return guide.assess(thread, DB.runs(thread["thread_id"]), QUEUE.for_thread(thread["thread_id"]),
+                        STORE.history(thread["thread_id"]))
+
+
+def notice_for(result: dict, thread: dict | None) -> str | None:
+    """The #incidents message for this run, unless #incidents was already told the same thing."""
+    if thread is None:
+        return None
+    seen_before = guide.related_line(remember_related(thread))
+    assessment = assessment_of(thread)
+    key = notify.notice_key(result, thread, assessment)
+    if not key or LAST_NOTICE.get(thread["thread_id"]) == key:
+        return None
+    LAST_NOTICE[thread["thread_id"]] = key
+    return notify.run_message(result, thread, assessment, seen_before)
+
+
+def sweep() -> list[str]:
+    """Archive every resolved incident whose 24 hours have passed. Call with LOCK held.
+    Nothing is erased; a person can restore it, and new failures start a new incident that
+    points back to this one (guide.related)."""
+    archived = []
+    for thread in [t for t in STORE.threads if t["status"] == "open"]:
+        assessment = assessment_of(thread)
+        if guide.archive_due(assessment):
+            STORE.set_status(thread["thread_id"], "archived", "ThreadLine",
+                             f"resolved ({assessment['solved_because']}) and quiet for {guide.ARCHIVE_HOURS:g} hours")
+            archived.append(thread["thread_id"])
+    return archived
 
 
 @app.post("/signals")
@@ -151,8 +193,26 @@ def list_threads():
 def thread_detail(thread_id: str):
     """One thread with every agent run and every proposal: what the dashboard shows."""
     thread = find_thread(thread_id)
-    return {"thread": thread, "runs": DB.runs(thread_id), "approvals": QUEUE.for_thread(thread_id),
-            "links": links_for(thread), "history": STORE.history(thread_id)}
+    runs, approvals, history = DB.runs(thread_id), QUEUE.for_thread(thread_id), STORE.history(thread_id)
+    assessment = guide.assess(thread, runs, approvals, history)
+    names = guide.signal_names(thread)
+    found = DB.get("related", {}).get(thread_id, [])
+    return {"thread": thread, "runs": runs, "approvals": approvals, "links": links_for(thread), "history": history,
+            "names": names, "proposal_names": {p["proposal_id"]: guide.proposal_name(p, names) for p in approvals},
+            "guide": assessment, "suggestion": suggestion_for(thread, assessment, approvals, found),
+            "related": found, "seen_before": guide.related_line(found),
+            "came_back_in": [tid for tid, rows in DB.get("related", {}).items()
+                             if any(r["thread_id"] == thread_id for r in rows)]}
+
+
+def suggestion_for(thread: dict, assessment: dict, approvals: list[dict], found: list[dict]) -> dict:
+    """Gemini's wording of the next step when it is ready and passed its checks, otherwise the rules'."""
+    rules = guide.rules_suggestion(thread, assessment, approvals, found)
+    hit = suggest.cached(DB, thread["thread_id"], suggest.facts_key(assessment, rules))
+    if hit:
+        return {k: v for k, v in hit.items() if k != "key"}
+    suggest.refresh_later(DB, LOCK, thread, assessment, rules)      # ready on the next refresh
+    return rules
 
 
 def find_thread(thread_id: str) -> dict:
@@ -197,7 +257,7 @@ def assign_service(thread_id: str, choice: ServiceChoice):
     with LOCK:
         thread = find_thread(thread_id)
         if thread["status"] != "open":
-            raise HTTPException(status_code=409, detail=f"{thread_id} is deleted; restore it first")
+            raise HTTPException(status_code=409, detail=f"{thread_id} is {thread['status']}; restore it first")
         if thread["service"]:
             raise HTTPException(status_code=409, detail=f"{thread_id} already belongs to {thread['service']}")
         started = now()
@@ -209,10 +269,7 @@ def assign_service(thread_id: str, choice: ServiceChoice):
                     "started_at": started, "finished_at": now(), "status": result["status"], "withdrawn": [],
                     "result": result, "trace": output["trace"]})
         updated = find_thread(thread_id)
-        key = notify.notice_key(result, updated)
-        if key and LAST_NOTICE.get(thread_id) != key:
-            LAST_NOTICE[thread_id] = key
-            message = notify.run_message(result, updated)
+        message = notice_for(result, updated)
     if message:
         notify.post(message)
     return result
@@ -253,7 +310,7 @@ def change_thread_status(thread_id: str, action: ThreadAction, status: str) -> d
     with LOCK:                               # same lock as /signals: one writer at a time
         thread = find_thread(thread_id)
         if thread["status"] == status:
-            raise HTTPException(status_code=409, detail=f"{thread_id} is already {'deleted' if status == 'deleted' else 'open'}")
+            raise HTTPException(status_code=409, detail=f"{thread_id} is already {status}")
         withdrawn = []
         if status == "deleted":
             withdrawn = QUEUE.withdraw_pending(thread_id, f"incident deleted by {action.by.strip()}")
@@ -263,8 +320,12 @@ def change_thread_status(thread_id: str, action: ThreadAction, status: str) -> d
 
 @app.get("/overview")
 def overview():
-    """One row per thread for the dashboard's thread list, most recent activity first."""
+    """One row per thread for the dashboard's thread list, most recent activity first.
+    group and line come from service/guide.py: Needs you, In progress, Resolved, Archived, Deleted."""
+    with LOCK:
+        sweep()                              # resolved for 24 hours -> Archived
     rows = []
+    related = DB.get("related", {})
     for thread in STORE.threads:
         runs = [r for r in DB.runs(thread["thread_id"]) if r["status"] != "duplicate_ignored"]
         last = runs[-1]["result"] if runs else {}
@@ -278,7 +339,15 @@ def overview():
         signals = sorted(thread["signals"].values(), key=lambda s: datetime.fromisoformat(s["timestamp"]))
         reports = [s for s in signals if s["source"] != "github"] or signals
         deleted = thread["status"] == "deleted"
-        rows.append({"thread_id": thread["thread_id"], "service": thread["service"],
+        assessment = guide.assess(thread, runs, QUEUE.for_thread(thread["thread_id"]), STORE.history(thread["thread_id"]))
+        names = guide.signal_names(thread)
+        first = reports[0]["signal_id"] if reports else None
+        rows.append({"group": assessment["group"], "line": assessment["line"], "needs_you": assessment["needs_you"],
+                     "solved": assessment["solved"], "archived": thread["status"] == "archived",
+                     "seen_before": bool(related.get(thread["thread_id"])),
+                     "names": [names[s["signal_id"]]["name"] for s in signals],
+                     "first_report": names[first]["name"] if first else None,
+                     "thread_id": thread["thread_id"], "service": thread["service"],
                      "last_activity": thread["last_activity"], "signals": len(thread["signals"]),
                      "status": "deleted" if deleted else status, "review_reason": last.get("review_reason"),
                      "deleted": deleted, "sources": list(dict.fromkeys(s["source"] for s in signals)),

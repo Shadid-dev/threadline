@@ -1,7 +1,9 @@
 """Short messages to Slack #incidents through an incoming webhook (SLACK_WEBHOOK_URL).
 
 Each message says which tools the evidence came from, which code change the Change Attributor
-suspects, what is waiting, and links straight to that incident on the dashboard.
+suspects, whether a person is needed (the line from service/guide.py), whether the same failure was
+seen in an earlier incident, and links straight to that incident on the dashboard. A notice is also
+posted when a merged revert resolves an incident, and when a failure arrives after the merge.
 Slack is a courtesy channel: if it is not configured or does not answer, ThreadLine carries on.
 """
 from __future__ import annotations
@@ -10,6 +12,8 @@ import os
 import re
 
 import httpx
+
+from service import guide
 
 SOURCE_NAMES = {"github": "GitHub", "cartnow": "CartNow", "jira": "Jira", "slack": "Slack",
                 "monitor": "Monitor", "support": "Support"}
@@ -59,20 +63,27 @@ def sources_of(thread: dict | None) -> list[str]:
 
 
 def suspect(result: dict, thread: dict | None) -> str:
-    """The suspected change in words, e.g. push 7b4a903 by Shadid-dev, "Fix totals" (high confidence)."""
+    """The suspected change in words, e.g. GitHub push 7b4a903 by Shadid-dev, "Fix totals" (high confidence)."""
     attribution = result.get("attribution") or {}
     change = attribution.get("attributed_change_signal_id")
     if not change:
         return ""
     content = ((thread or {}).get("signals", {}).get(change) or {}).get("content", "")
     match = PUSH.match(content)
-    what = f'push {match["short"]} by {match["who"]}, "{match["title"]}"' if match else change
+    what = f'GitHub push {match["short"]} by {match["who"]}, "{match["title"]}"' if match \
+        else guide.name_of(guide.signal_names(thread), change) if thread else change
     return f" Likely trigger: {what} ({attribution.get('confidence', 'unknown')} confidence)."
 
 
-def notice_key(result: dict, thread: dict | None) -> tuple | None:
+TOLD_STAGES = {"fix_failed", "resolved_by_revert"}    # posted even though no agent asks anything
+
+
+def notice_key(result: dict, thread: dict | None, assessment: dict | None = None) -> tuple | None:
     """What a notice would say, in a comparable form: an identical notice is not posted twice."""
     status = result.get("status")
+    stage = (assessment or {}).get("stage")
+    if stage in TOLD_STAGES:
+        return (stage, len((thread or {}).get("signals", {})) if stage == "fix_failed" else 0)
     if status not in ("awaiting_approval", "needs_human_review"):
         return None
     kind = ((result.get("action") or {}).get("actions") or [{}])[0].get("kind")
@@ -81,8 +92,10 @@ def notice_key(result: dict, thread: dict | None) -> tuple | None:
             tuple(sources_of(thread)), attribution)
 
 
-def run_message(result: dict, thread: dict | None = None) -> str | None:
-    """What to tell #incidents after an agent run, or None when nobody needs to look."""
+def run_message(result: dict, thread: dict | None = None, assessment: dict | None = None,
+                seen_before: str = "") -> str | None:
+    """What to tell #incidents after an agent run, or None when nobody needs to look.
+    Every notice starts with "THR-n, " so service/sources.py never reads it back as a signal."""
     thread_id = (result.get("correlation") or {}).get("thread_id")
     service = (thread or {}).get("service") or "unknown service"
     signals = len((thread or {}).get("signals", {}))
@@ -92,14 +105,19 @@ def run_message(result: dict, thread: dict | None = None) -> str | None:
         head += f": {signals} signal{'s' if signals != 1 else ''} from {joined(found)}."
     else:
         head += "."
+    stage = (assessment or {}).get("stage")
+    again = f" {seen_before}" if seen_before and stage != "resolved_by_revert" else ""
+    if stage in TOLD_STAGES:
+        return f"{head} {assessment['line']}{again}{dashboard_link(thread_id)}"
     if result.get("status") == "awaiting_approval":
         kind = ((result.get("action") or {}).get("actions") or [{}])[0].get("kind", "next step")
         what = "rollback" if result.get("rollback") else KIND_NAMES.get(kind, kind)
-        return (f"{head}{suspect(result, thread)} {with_article(what).capitalize()} proposal is waiting "
-                f"for a decision.{dashboard_link(thread_id)}")
+        line = assessment["line"] if assessment and assessment.get("needs_you") else \
+            f"{with_article(what).capitalize()} proposal is waiting for a decision."
+        return f"{head}{suspect(result, thread)} {line}{again}{dashboard_link(thread_id)}"
     if result.get("status") == "needs_human_review":
         reason = REASON_WORDS.get(result.get("review_reason"), "it needs a review")
-        return f"{head} It needs a person: {reason}.{dashboard_link(thread_id)}"
+        return f"{head} It needs a person: {reason}.{again}{dashboard_link(thread_id)}"
     return None
 
 

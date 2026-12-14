@@ -97,6 +97,7 @@ class DbThreadStore(ThreadStore):
         super().__init__(threads=db.get("threads", []))
         self.db = db
         self.reference: str | None = None
+        self.reference_any_time = False     # a merge of a revert PR finds its incident even after 30 minutes
 
     def candidates(self, service, timestamp):
         now = datetime.fromisoformat(timestamp)
@@ -104,7 +105,8 @@ class DbThreadStore(ThreadStore):
         open_threads = self.list_open_threads()
         found = sorted((t for t in open_threads if service is not None and t["service"] == service and near(t)),
                        key=lambda t: (datetime.fromisoformat(t["last_activity"]), t["thread_id"]), reverse=True)
-        named = next((t for t in open_threads if t["thread_id"] == self.reference and near(t)), None)
+        named = next((t for t in open_threads if t["thread_id"] == self.reference
+                      and (near(t) or self.reference_any_time)), None)
         if named:
             found = [named] + [t for t in found if t["thread_id"] != named["thread_id"]]
         return found
@@ -122,7 +124,7 @@ class DbThreadStore(ThreadStore):
         return thread, changed
 
     def set_status(self, thread_id: str, status: str, by: str, reason: str) -> dict:
-        """Delete ("deleted") or restore ("open") an incident. Nothing is erased: the thread, its
+        """Delete ("deleted"), archive ("archived") or restore ("open") an incident. Nothing is erased: the thread, its
         signals and its number stay in the database, so a number is never given to another
         incident and the audit trail stays whole. A deleted thread is not open, so the
         Correlator never attaches new signals to it (lab4 ThreadStore.candidates)."""
@@ -131,7 +133,7 @@ class DbThreadStore(ThreadStore):
             raise KeyError(thread_id)
         thread["status"] = status
         self.db.put("threads", self.threads)
-        self.record(thread_id, "deleted" if status == "deleted" else "restored", by, reason)
+        self.record(thread_id, {"deleted": "deleted", "archived": "archived"}.get(status, "restored"), by, reason)
         return copy.deepcopy(thread)
 
     def assign_service(self, thread_id: str, service: str, by: str) -> dict:
