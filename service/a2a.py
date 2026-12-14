@@ -43,13 +43,19 @@ def answer(text: str, read) -> str:
     found = re.search(r"THR-?\s*0*(\d+)", text, re.IGNORECASE)
     if found:
         incident = read["get_incident"](f"THR-{int(found.group(1)):03}")
-        lines = [f"{incident['thread_id']} ({incident['service'] or 'no service yet'}), {len(incident['signals'])} signals:"]
-        lines += [f"- {s['source']}: {s['words']}" for s in incident["signals"]]
+        lines = [f"{incident['thread_id']} ({incident['service'] or 'no service yet'}): {incident['where_it_stands']}",
+                 f"Suggested next step: {incident['suggested_next_step']}"]
+        if incident["seen_before"]:
+            lines.append(incident["seen_before"])
+        n = len(incident["signals"])
+        lines.append(f"{n} signal{'s' if n != 1 else ''}:")
+        lines += [f"- {s['name']}: {s['words']}" for s in incident["signals"]]
         change = (incident["suspected_change"] or {}).get("attributed_change_signal_id")
         if change:
-            lines.append(f"Suspected change: {change} ({incident['suspected_change']['confidence']} confidence).")
+            named = next((s["name"] for s in incident["signals"] if s["signal_id"] == change), change)
+            lines.append(f"Suspected change: {named} ({incident['suspected_change']['confidence']} confidence, a person confirms).")
         waiting = incident["waiting_for_decision"]
-        lines.append(f"Waiting for a person: {waiting['proposal_id']}, {waiting['proposal']}" if waiting
+        lines.append(f"Waiting for a person: the {waiting['name']} ({waiting['proposal_id']})." if waiting
                      else "Nothing is waiting for a decision.")
         return "\n".join(lines)
     pending = read["pending_decisions"]()

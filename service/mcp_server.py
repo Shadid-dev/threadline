@@ -33,18 +33,21 @@ def attach(overview, detail, pending) -> None:
 
 @mcp.tool()
 def list_incidents(include_deleted: bool = False) -> list[dict[str, Any]]:
-    """List incidents, most recent first: number, service, status, which tools reported, and how many signals."""
+    """List incidents, most recent first: number, service, where it stands in plain words (Needs you,
+    In progress, Resolved, Archived), which tools reported, and how many signals."""
     rows = _read["overview"]()
     return [{"thread_id": r["thread_id"], "service": r["service"], "status": r["status"],
+             "group": r["group"], "where_it_stands": r["line"], "needs_a_person": r["needs_you"],
              "sources": r["sources"], "signals": r["signals"], "last_activity": r["last_activity"],
              "first_report": r["headline"]}
-            for r in rows if include_deleted or not r["deleted"]]
+            for r in rows if include_deleted or r["group"] != "deleted"]
 
 
 @mcp.tool()
 def get_incident(thread_id: str) -> dict[str, Any]:
-    """One incident: every signal (exact words, with a link to where it came from), the suspected
-    code change, the summary, and what is waiting for a person."""
+    """One incident: where it stands in plain words, the suggested next step, every signal (a readable
+    name, its exact words and a link to where it came from), the suspected code change, the summary,
+    what is waiting for a person, and earlier incidents with the same failure."""
     try:
         data = _read["detail"](thread_id.strip().upper())
     except HTTPException:                    # the dashboard's 404: say it in words the AI can act on
@@ -53,15 +56,21 @@ def get_incident(thread_id: str) -> dict[str, Any]:
     latest = runs[-1]["result"] if runs else {}
     summary = (latest.get("summary") or {}).get("summary") or {}
     pending = next((p for p in data["approvals"] if p["status"] == "pending"), None)
+    names, guide = data["names"], data["guide"]
     return {
         "thread_id": thread["thread_id"], "service": thread["service"], "status": thread["status"],
-        "signals": [{"signal_id": s["signal_id"], "source": s["source"], "time": s["timestamp"],
+        "where_it_stands": guide["line"], "group": guide["group"], "needs_a_person_now": guide["needs_you"],
+        "solved": guide["solved"], "archives_at": guide["archive_at"],
+        "suggested_next_step": data["suggestion"]["text"], "suggestion_by": data["suggestion"]["by"],
+        "seen_before": data["seen_before"] or None,
+        "signals": [{"name": names[s["signal_id"]]["name"], "signal_id": s["signal_id"], "source": s["source"], "time": s["timestamp"],
                      "words": s["content"], "link": data["links"].get(s["signal_id"])}
                     for s in sorted(thread["signals"].values(), key=lambda s: datetime.fromisoformat(s["timestamp"]))],
         "suspected_change": latest.get("attribution"),
         "summary": [c["text"] for c in summary.get("claims", [])],
         "needs_a_person": latest.get("review_reason"),
         "waiting_for_decision": pending and {"proposal_id": pending["proposal_id"], "kind": pending["action"]["kind"],
+                                             "name": data["proposal_names"][pending["proposal_id"]],
                                              "proposal": step(pending)},
         "decisions": [{"proposal_id": p["proposal_id"], "status": p["status"], "by": p.get("decided_by"),
                        "reason": p.get("reason")} for p in data["approvals"] if p.get("decided_by")],
