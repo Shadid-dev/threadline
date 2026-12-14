@@ -20,6 +20,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from lab4.guardrails import check_injection
+
 QUIET_MINUTES = 30            # same as the Correlator's window: after it, no signal can join any more
 ARCHIVE_HOURS = float(os.getenv("ARCHIVE_AFTER_HOURS", "24"))
 RELATED_DAYS = 30
@@ -121,7 +123,9 @@ def assess(thread: dict, runs: list[dict], approvals: list[dict], history: list[
     now = now or datetime.now(timezone.utc)
     names = signal_names(thread)
     signals = sorted(thread["signals"].values(), key=lambda s: parse(s["timestamp"]))
-    failures = [s for s in signals if s["source"] not in CHANGE_SOURCES]
+    # A failure report is evidence; a message flagged by G2 (it tries to give orders) never is,
+    # so it can neither keep an incident open nor say that a fix did not work.
+    failures = [s for s in signals if s["source"] not in CHANGE_SOURCES and not check_injection(s["content"])]
     runs = [r for r in runs if r["status"] != "duplicate_ignored"]
     last = runs[-1] if runs else None
     result = last["result"] if last else {}
