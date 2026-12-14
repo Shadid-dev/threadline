@@ -42,7 +42,7 @@
   .incident[aria-current="true"] { border-color: var(--ink); }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
   .dot.awaiting_approval { background: var(--amber); } .dot.needs_human_review { background: var(--red); }
-  .dot.approved { background: var(--green); } .dot.context_only, .dot.rejected { background: var(--line); }
+  .dot.approved, .dot.rollback_in_progress { background: var(--green); } .dot.context_only, .dot.rejected { background: var(--line); }
 
   main { max-width: 1120px; margin: 0 auto; padding: 0 22px 80px; }
   .hero { padding: 56px 0 28px; }
@@ -185,6 +185,7 @@ const PRESETS = [
 const STATUS = {   // what each state means for the person looking at the screen
   awaiting_approval: "Waiting for your decision", needs_human_review: "Needs your review", context_only: "Watching",
   approved: "Approved", rejected: "Rejected", duplicate_ignored: "Duplicate ignored", no_run_recorded: "No agent run yet",
+  rollback_in_progress: "Rollback in progress",
 };
 const REASONS = {  // review_reason values, Table 11 of the v2.0 report
   missing_service: ["This signal has no service.", "Find out which service it belongs to before anyone acts."],
@@ -193,7 +194,8 @@ const REASONS = {  // review_reason values, Table 11 of the v2.0 report
   tool_denied: ["A guardrail blocked an agent's tool call.", "Report it to the team. Nothing was stored."],
 };
 const SOURCE_COLOR = {github: "var(--indigo)", cartnow: "var(--red)", monitor: "var(--teal)", support: "var(--amber)", slack: "var(--green)", jira: "var(--accent)"};
-const state = {selected: null, lastDetail: "", lastRun: "", open: null, seen: {}, counts: null, flash: null, data: null};
+const state = {selected: new URLSearchParams(location.search).get("thread"),   // a Slack link opens one incident
+               lastDetail: "", lastRun: "", open: null, seen: {}, counts: null, flash: null, data: null};
 
 const $ = id => document.getElementById(id);
 function esc(value) {   // every outside text goes through here: it is shown, never run
@@ -222,7 +224,7 @@ async function refresh() {
     const [health, rows] = await Promise.all([api("/health"), api("/overview")]);
     $("live").className = "live";
     $("live-text").textContent = `Live, Narrator uses ${health.narrator === "gemini" ? "Gemini" : "rules"}`;
-    if (!state.selected && rows.length) state.selected = rows[0].thread_id;
+    if (!rows.some(r => r.thread_id === state.selected)) state.selected = rows.length ? rows[0].thread_id : null;
     if (state.counts) rows.forEach(r => {          // tell the person when something arrives, whichever incident is open
       const before = state.counts[r.thread_id];
       if (before === undefined) toast(`New incident ${r.thread_id} on ${title(r.service)}`);
@@ -239,7 +241,11 @@ async function refresh() {
   }
 }
 
-function pick(id) { state.selected = id; state.lastDetail = ""; state.open = null; state.flash = null; refresh(); }
+function pick(id) {
+  state.selected = id; state.lastDetail = ""; state.open = null; state.flash = null;
+  history.replaceState(null, "", `?thread=${encodeURIComponent(id)}`);   // reload or share keeps this incident
+  refresh();
+}
 
 function emptyState() {
   return `<div class="empty"><h1>No incidents yet.</h1><p>Push to CartNow, or send a test signal to watch the five agents work.</p>
@@ -284,7 +290,8 @@ function hero(data, signals, run, flagged) {
   const shown = decided ? decided.status : status;
   const since = signals.length ? `${signals.length} signal${signals.length > 1 ? "s" : ""} since ${clock(signals[0].timestamp)} on ${day(signals[0].timestamp)}.` : "";
   const next = pending ? " A next step is waiting for your decision." : decided ? ` ${title(decided.status)} by ${decided.decided_by}. ${outcome(decided)}`
-             : status === "context_only" ? " The latest signal is a code change, so nobody is asked anything." : "";
+             : status === "context_only" ? " The latest signal is a code change, so nobody is asked anything."
+             : status === "rollback_in_progress" ? ` Revert pull request #${r.rollback_pr.number} is already open, so nobody is asked again.` : "";
   const g = r.guardrails || {};
   return `<section class="hero"><span class="status"><i class="dot ${esc(shown)}"></i>${esc(STATUS[shown] || shown)}</span>
     <h1>${esc(title(data.thread.service))} incident</h1><p class="lede">${esc(since + next)}</p>
@@ -310,13 +317,18 @@ function notice(run) {
   const reason = REASONS[r.review_reason];
   if (reason) return `<div class="notice" role="status"><strong>${esc(reason[0])}</strong>${esc(reason[1])}</div>`;
   if (r.status === "context_only") return `<div class="notice calm"><strong>Code changes are context.</strong>ThreadLine keeps them in the incident and asks nobody. The agents run when a failure or a report arrives.</div>`;
+  if (r.status === "rollback_in_progress") {
+    const pr = r.rollback_pr;
+    return `<div class="notice calm"><strong>A revert pull request is already open.</strong>${esc(pr.approval_id)} approved undoing ${esc(pr.change_signal_id)}, and pull request #${esc(pr.number)} is waiting to be merged. Failures that arrive until the fix is deployed are kept as evidence; nothing new is drafted.${pr.url ? ` <a href="${esc(pr.url)}" target="_blank" rel="noopener">Open it on GitHub</a>` : ""}</div>`;
+  }
   return "";
 }
 
 function buildNodes(run, approvals) {
   const t = run ? run.trace : [], r = run ? run.result : {};
   const last = (sender, event) => t.filter(e => e.sender === sender && e.event === event).pop();
-  const waiting = last("Manager", "context_only") ? "Waits for a failure" : "Not reached";
+  const waiting = last("Manager", "context_only") ? "Waits for a failure"
+                : last("Manager", "rollback_in_progress") ? "Paused, revert PR open" : "Not reached";
   const corr = r.correlation, att = r.attribution, narr = last("Narrator", "proposal");
   const verdicts = t.filter(e => e.sender === "Grounding Validator"), verdict = verdicts[verdicts.length - 1];
   const draft = last("Action Drafter", "proposal"), skip = last("Manager", "skip_action_drafter");
@@ -331,8 +343,8 @@ function buildNodes(run, approvals) {
      line: !verdict ? waiting : !verdict.payload.approved ? "Rejected" : verdicts.length > 1 ? "Approved on retry" : "Every quote checked"},
     {key: "drafter", name: "Action Drafter", state: draft ? "done" : skip ? "blocked" : "idle",
      line: draft ? `Drafted: ${(draft.payload.draft.actions[0] || {}).kind || "no action"}` : skip ? (skip.payload.signals.length ? "Held back by G2" : "Service unknown") : waiting},
-    {key: "you", name: "You", state: !proposal ? "idle" : proposal.status === "pending" ? "warn" : "done",
-     line: !proposal ? "Nothing to decide" : proposal.status === "pending" ? "Your decision"
+    {key: "you", name: "You", state: r.rollback_pr ? "done" : !proposal ? "idle" : proposal.status === "pending" ? "warn" : "done",
+     line: r.rollback_pr ? `Revert PR #${r.rollback_pr.number} already open` : !proposal ? "Nothing to decide" : proposal.status === "pending" ? "Your decision"
          : proposal.execution && proposal.execution.status === "pr_opened" ? `Revert PR #${proposal.execution.number} opened`
          : `${title(proposal.status)} by ${proposal.decided_by || "ThreadLine"}`},
   ].map((n, i) => ({...n, i, run}));

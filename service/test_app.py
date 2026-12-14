@@ -2,8 +2,9 @@
 import os
 import tempfile
 import unittest
-os.environ["GEMINI_API_KEY"] = ""
-os.environ["SLACK_WEBHOOK_URL"] = ""      # tests never post to Slack   # only for tests never call Gemini; an empty value also stops .env from filling it in
+from unittest import mock
+os.environ["GEMINI_API_KEY"] = ""          # tests never call Gemini; an empty value also stops .env from filling it in
+os.environ["SLACK_WEBHOOK_URL"] = ""       # tests never post to Slack
 # Never touch the real database: a fresh SQLite file, or TEST_DATABASE_URL ( a throwaway Postgres).
 os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL") or "sqlite:///" + os.path.join(tempfile.mkdtemp(), "test.db")
 
@@ -23,6 +24,7 @@ class ServiceTests(unittest.TestCase):
     def setUp(self):
         service.STORE.threads.clear()
         service.DB.put("threads", [])
+        service.LAST_NOTICE.clear()          # thread numbers start again at THR-001 in every test
         self.client = TestClient(service.app)
 
     def test_health(self):
@@ -114,6 +116,31 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(decided["executed"])
         events = [e["event"] for e in service.DB.audit_entries() if e["proposal_id"] == result["approval_id"]]
         self.assertEqual(events, ["submitted", "approved", "execution_pr_opened"])
+
+        # Crashes keep arriving until the revert is merged and deployed: recorded, nobody asked again.
+        later = dict(crash, signal_id="SIG-CN-193720-BEEF", timestamp="2026-12-11T19:37:20-05:00")
+        again = self.client.post("/signals", json=later).json()
+        self.assertEqual(again["status"], "rollback_in_progress")
+        self.assertEqual(again["rollback_pr"]["number"], decided["execution"]["number"])
+        self.assertNotIn("approval_id", again)
+        self.assertEqual([p for p in self.client.get("/approvals").json() if p["thread_id"] == again["correlation"]["thread_id"]], [])
+        row = next(r for r in self.client.get("/overview").json() if r["thread_id"] == again["correlation"]["thread_id"])
+        self.assertEqual(row["status"], "rollback_in_progress")
+
+    def test_slack_hears_once_per_new_picture_with_a_link_to_the_incident(self):
+        posted = []
+        with mock.patch.object(service.notify, "post", side_effect=posted.append), \
+             mock.patch.dict(os.environ, {"THREADLINE_PUBLIC_URL": "https://tl.example"}):
+            first = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-020")).json()
+            self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-021", timestamp="2026-11-17T14:02:00-05:00"))
+            self.client.post("/signals", json={"signal_id": "SIG-JR-KAN-7", "source": "jira", "service": "checkout",
+                                               "timestamp": "2026-11-17T14:03:00-05:00",
+                                               "content": "Ticket KAN-7: Paying or checkout: I cannot pay"})
+        thread_id = first["correlation"]["thread_id"]
+        self.assertEqual(len(posted), 2)                      # the second monitor alert changed nothing worth saying
+        self.assertIn("1 signal from Monitor.", posted[0])
+        self.assertIn("3 signals from Monitor and Jira.", posted[1])
+        self.assertTrue(posted[1].endswith(f"<https://tl.example/dashboard?thread={thread_id}|Open {thread_id} in ThreadLine>"))
 
     def test_a_fix_push_after_the_crash_withdraws_the_stale_proposal(self):
         crash = {"signal_id": "SIG-CN-194000-EF01", "source": "cartnow", "service": "checkout",
