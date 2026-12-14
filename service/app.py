@@ -3,6 +3,9 @@
 Signals arrive from CartNow (/signals), GitHub (/ingest/github), Slack (/ingest/slack) and
 Jira (/ingest/jira). An approved rollback is the only action ThreadLine carries out: the
 executor opens a revert pull request, and a person merges it on GitHub.
+Each signal keeps a link to where it came from (a commit, a ticket, a Slack message), and an
+incident can be deleted and restored by a named person: nothing is erased, so a thread number
+is never given to another incident.
 
 Run locally from the repository root:
     python3 -m uvicorn service.app:app --reload
@@ -25,8 +28,9 @@ from lab4.approval import ApprovalError
 from agents.pipeline import ThreadLinePipeline
 from service import notify
 from service.executor import RevertExecutor
-from service.sources import (github_push_signal, jira_issue_signal, slack_bot_ids, slack_message_signal,
-                             verify_signature, verify_slack_signature)
+from service.sources import (fallback_link, github_push_link, github_push_signal, jira_issue_link, jira_issue_signal,
+                             slack_bot_ids, slack_message_link, slack_message_signal, verify_signature,
+                             verify_slack_signature)
 from service.storage import Database, DbApprovalQueue, DbThreadStore
 
 app = FastAPI(title="ThreadLine", description="Shared incident context for responders and agents.")
@@ -51,6 +55,12 @@ class Signal(BaseModel):
     content: str
 
 
+class ThreadAction(BaseModel):
+    """Who deletes or restores an incident, and why (kept in the thread's history)."""
+    by: str
+    reason: str = ""
+
+
 class Decision(BaseModel):
     """A responder's answer to a pending proposal (H2: name and reason are required)."""
     decision: str     # "approve" or "reject"
@@ -69,8 +79,9 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def process(signal: dict) -> dict:
-    """Run the five agents on one signal and keep what each of them produced (for the dashboard)."""
+def process(signal: dict, link: str | None = None) -> dict:
+    """Run the five agents on one signal and keep what each of them produced (for the dashboard).
+    link: where a person can open the signal (a commit, a ticket, a Slack message), if any."""
     received = now()
     with LOCK:
         started = now()                      # later than received when another signal was being processed
@@ -84,6 +95,8 @@ def process(signal: dict) -> dict:
                 # an older pending proposal was based on an older picture, so it is withdrawn.
                 withdrawn = QUEUE.withdraw_pending(correlation["thread_id"],
                                                    f"new signal {signal['signal_id']} arrived; no new proposal")
+            if link:
+                DB.put("links", {**DB.get("links", {}), signal["signal_id"]: link})
             DB.add_run({"thread_id": correlation["thread_id"], "signal_id": signal["signal_id"],
                         "received_at": received, "started_at": started, "finished_at": now(),
                         "status": result["status"], "withdrawn": withdrawn,
@@ -116,10 +129,48 @@ def list_threads():
 @app.get("/threads/{thread_id}")
 def thread_detail(thread_id: str):
     """One thread with every agent run and every proposal: what the dashboard shows."""
+    thread = find_thread(thread_id)
+    return {"thread": thread, "runs": DB.runs(thread_id), "approvals": QUEUE.for_thread(thread_id),
+            "links": links_for(thread), "history": STORE.history(thread_id)}
+
+
+def find_thread(thread_id: str) -> dict:
     thread = next((t for t in STORE.threads if t["thread_id"] == thread_id), None)
     if thread is None:
         raise HTTPException(status_code=404, detail=f"unknown thread {thread_id}")
-    return {"thread": thread, "runs": DB.runs(thread_id), "approvals": QUEUE.for_thread(thread_id)}
+    return thread
+
+
+def links_for(thread: dict) -> dict:
+    """signal id -> address where a person can open it (GitHub commit, Jira ticket, Slack message)."""
+    stored = DB.get("links", {})
+    links = {sid: stored.get(sid) or fallback_link(signal) for sid, signal in thread["signals"].items()}
+    return {sid: url for sid, url in links.items() if url}
+
+
+@app.post("/threads/{thread_id}/delete")
+def delete_thread(thread_id: str, action: ThreadAction):
+    """Move an incident to Deleted. A name is required; pending proposals are withdrawn."""
+    return change_thread_status(thread_id, action, "deleted")
+
+
+@app.post("/threads/{thread_id}/restore")
+def restore_thread(thread_id: str, action: ThreadAction):
+    return change_thread_status(thread_id, action, "open")
+
+
+def change_thread_status(thread_id: str, action: ThreadAction, status: str) -> dict:
+    if not action.by.strip():
+        raise HTTPException(status_code=409, detail="a name is required")
+    with LOCK:                               # same lock as /signals: one writer at a time
+        thread = find_thread(thread_id)
+        if thread["status"] == status:
+            raise HTTPException(status_code=409, detail=f"{thread_id} is already {'deleted' if status == 'deleted' else 'open'}")
+        withdrawn = []
+        if status == "deleted":
+            withdrawn = QUEUE.withdraw_pending(thread_id, f"incident deleted by {action.by.strip()}")
+        thread = STORE.set_status(thread_id, status, action.by.strip(), action.reason.strip())
+    return {"thread": thread, "withdrawn": withdrawn, "history": STORE.history(thread_id)}
 
 
 @app.get("/overview")
@@ -134,9 +185,15 @@ def overview():
                         if p["proposal_id"] == last.get("approval_id")), {})
         if status == "awaiting_approval" and decided.get("status") in {"approved", "rejected", "superseded"}:
             status = decided["status"]           # the person (or a newer proposal) already answered it
+        signals = sorted(thread["signals"].values(), key=lambda s: datetime.fromisoformat(s["timestamp"]))
+        reports = [s for s in signals if s["source"] != "github"] or signals
+        deleted = thread["status"] == "deleted"
         rows.append({"thread_id": thread["thread_id"], "service": thread["service"],
                      "last_activity": thread["last_activity"], "signals": len(thread["signals"]),
-                     "status": status, "review_reason": last.get("review_reason")})
+                     "status": "deleted" if deleted else status, "review_reason": last.get("review_reason"),
+                     "deleted": deleted, "sources": list(dict.fromkeys(s["source"] for s in signals)),
+                     "signal_ids": [s["signal_id"] for s in signals],
+                     "headline": reports[0]["content"][:120] if reports else ""})
     return sorted(rows, key=lambda r: datetime.fromisoformat(r["last_activity"]), reverse=True)
 
 
@@ -175,10 +232,11 @@ async def ingest_github(request: Request, background: BackgroundTasks):
         return {"ok": True, "message": "pong"}
     if event != "push":
         return {"ok": True, "ignored": f"event {event}"}
-    signal = github_push_signal(await request.json())
+    payload = await request.json()
+    signal = github_push_signal(payload)
     if signal is None:
         return {"ok": True, "ignored": "not a push to main of a known repository"}
-    background.add_task(process, signal)      # runs in a worker thread after the reply
+    background.add_task(process, signal, github_push_link(payload))      # runs in a worker thread after the reply
     return {"ok": True, "accepted": signal["signal_id"]}
 
 
@@ -205,7 +263,7 @@ async def ingest_slack(request: Request, background: BackgroundTasks):
                 or (payload.get("event") or {}).get("username") or "unknown"
             SLACK_BOTS_SEEN[", ".join(sorted(bots))] = name   # helps find the ids for SLACK_ACCEPT_BOTS
         return {"ok": True, "ignored": "not a new message from a person or an accepted app"}
-    background.add_task(process, signal)
+    background.add_task(process, signal, slack_message_link(payload))
     return {"ok": True, "accepted": signal["signal_id"]}
 
 
@@ -215,10 +273,11 @@ async def ingest_jira(request: Request, background: BackgroundTasks):
     body = await request.body()
     if not verify_signature(os.getenv("JIRA_WEBHOOK_SECRET", ""), body, request.headers.get("X-Hub-Signature")):
         raise HTTPException(status_code=401, detail="invalid or missing Jira signature")
-    signal = jira_issue_signal(json.loads(body))
+    payload = json.loads(body)
+    signal = jira_issue_signal(payload)
     if signal is None:
         return {"ok": True, "ignored": "not a new ticket"}
-    background.add_task(process, signal)
+    background.add_task(process, signal, jira_issue_link(payload))
     return {"ok": True, "accepted": signal["signal_id"]}
 
 

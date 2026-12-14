@@ -152,6 +152,41 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(result["status"], "context_only")
         self.assertNotIn(first, [p["proposal_id"] for p in self.client.get("/approvals").json()])
 
+    def test_deleting_keeps_the_record_withdraws_proposals_and_never_reuses_the_number(self):
+        first = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-030")).json()
+        thread_id = first["correlation"]["thread_id"]
+        refused = self.client.post(f"/threads/{thread_id}/delete", json={"by": " ", "reason": "test"})
+        self.assertEqual(refused.status_code, 409)                         # a name is required
+        done = self.client.post(f"/threads/{thread_id}/delete", json={"by": "Shadid", "reason": "test data"}).json()
+        self.assertEqual(done["thread"]["status"], "deleted")
+        self.assertEqual(done["withdrawn"], [first["approval_id"]])
+        self.assertEqual(self.client.post(f"/threads/{thread_id}/delete", json={"by": "Shadid"}).status_code, 409)
+        # the same alert one minute later would have joined it; a deleted incident takes nothing new
+        later = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-031", timestamp="2026-11-17T14:02:00-05:00")).json()
+        self.assertNotEqual(later["correlation"]["thread_id"], thread_id)
+        self.assertEqual(later["correlation"]["decision"], "create")
+        ids = [t["thread_id"] for t in self.client.get("/threads").json()]
+        self.assertEqual(len(ids), len(set(ids)))                          # every number used once
+        rows = {r["thread_id"]: r for r in self.client.get("/overview").json()}
+        self.assertTrue(rows[thread_id]["deleted"])
+        self.assertEqual(rows[thread_id]["status"], "deleted")
+        detail = self.client.get(f"/threads/{thread_id}").json()           # still readable, with who and why
+        self.assertEqual([(h["event"], h["by"], h["reason"]) for h in detail["history"]], [("deleted", "Shadid", "test data")])
+        back = self.client.post(f"/threads/{thread_id}/restore", json={"by": "Shadid", "reason": "needed it"}).json()
+        self.assertEqual(back["thread"]["status"], "open")
+        self.assertEqual(self.client.post("/threads/THR-999/delete", json={"by": "Shadid"}).status_code, 404)
+
+    def test_each_signal_keeps_a_link_to_where_it_came_from(self):
+        push = {"signal_id": "SIG-GH-abc1234", "source": "github", "service": "checkout", "timestamp": "2026-11-17T14:00:00-05:00",
+                "content": "Push to cartnow main by Shadid-dev: Simplify (abc1234)"}
+        self.client.post("/signals", json=push)                               # no link given: found from its text
+        crash = {"signal_id": "SIG-CN-195000-AAAA", "source": "cartnow", "service": "checkout",
+                 "timestamp": "2026-11-17T14:01:00-05:00", "content": "500 on /cart: ZeroDivisionError: division by zero"}
+        result = service.process(crash, "https://example.com/report/1")
+        links = self.client.get(f"/threads/{result['correlation']['thread_id']}").json()["links"]
+        self.assertEqual(links["SIG-CN-195000-AAAA"], "https://example.com/report/1")
+        self.assertEqual(links["SIG-GH-abc1234"], "https://github.com/Shadid-dev/cartnow/commit/abc1234")
+
     def test_threads_and_approvals_survive_a_restart(self):
         approval_id = self.client.post("/signals", json=dict(SIGNAL, signal_id="SIG-003")).json()["approval_id"]
         self.client.post(f"/approvals/{approval_id}", json={"decision": "reject", "by": "Shadid", "reason": "test"})

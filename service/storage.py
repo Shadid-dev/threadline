@@ -91,6 +91,26 @@ class DbThreadStore(ThreadStore):
             self.db.put("threads", self.threads)
         return thread, changed
 
+    def set_status(self, thread_id: str, status: str, by: str, reason: str) -> dict:
+        """Delete ("deleted") or restore ("open") an incident. Nothing is erased: the thread, its
+        signals and its number stay in the database, so a number is never given to another
+        incident and the audit trail stays whole. A deleted thread is not open, so the
+        Correlator never attaches new signals to it (lab4 ThreadStore.candidates)."""
+        thread = next((t for t in self.threads if t["thread_id"] == thread_id), None)
+        if thread is None:
+            raise KeyError(thread_id)
+        thread["status"] = status
+        self.db.put("threads", self.threads)
+        history = self.db.get("thread_history", {})
+        history.setdefault(thread_id, []).append(
+            {"event": "deleted" if status == "deleted" else "restored", "by": by, "reason": reason,
+             "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        self.db.put("thread_history", history)
+        return copy.deepcopy(thread)
+
+    def history(self, thread_id: str) -> list[dict]:
+        return self.db.get("thread_history", {}).get(thread_id, [])
+
 
 class DbApprovalQueue(ApprovalQueue):
     """lab4 ApprovalQueue (H1-H3 rules unchanged) with the database instead of files."""

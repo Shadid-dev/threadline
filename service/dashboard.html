@@ -24,7 +24,7 @@
   /* Frosted navigation bar */
   nav { position: sticky; top: 0; z-index: 10; backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px);
         background: var(--glass); border-bottom: 1px solid var(--line); }
-  .bar { max-width: 1120px; margin: 0 auto; padding: 10px 22px; display: flex; align-items: center; gap: 16px; }
+  .bar { max-width: 1480px; margin: 0 auto; padding: 10px 22px; display: flex; align-items: center; gap: 16px; }
   .brand { font-weight: 600; font-size: 19px; letter-spacing: -0.01em; }
   .live { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin-right: auto; }
   .live i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
@@ -35,18 +35,74 @@
   .pill-button.dark { background: var(--ink); color: var(--bg); }
   .pill-button:disabled { opacity: 0.4; cursor: default; }
 
-  /* Incident switcher */
-  .switcher { max-width: 1120px; margin: 0 auto; padding: 14px 22px 0; display: flex; gap: 8px; overflow-x: auto; }
-  .incident { flex: none; border: 1px solid var(--line); background: var(--surface); border-radius: 980px; padding: 7px 14px;
-              cursor: pointer; font-size: 14px; display: inline-flex; align-items: center; gap: 8px; }
-  .incident[aria-current="true"] { border-color: var(--ink); }
+  /* Two panes: the incident list on the left, the selected incident on the right */
+  .shell { display: grid; grid-template-columns: 300px minmax(0, 1fr); max-width: 1480px; margin: 0 auto; }
+  .list { position: sticky; top: 57px; height: calc(100vh - 57px); overflow-y: auto; padding: 18px 14px 30px 22px;
+          border-right: 1px solid var(--line); }
+  .search { width: 100%; border: 1px solid var(--line); background: var(--surface); border-radius: 12px; padding: 9px 12px; font-size: 15px; }
+  .tabs { display: flex; gap: 4px; background: color-mix(in srgb, var(--line) 50%, transparent); border-radius: 10px; padding: 3px; margin: 12px 0; }
+  .tabs button { flex: 1; border: 0; background: transparent; border-radius: 8px; padding: 6px 0; font-size: 14px; cursor: pointer; color: var(--muted); }
+  .tabs button[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+  .rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .row { width: 100%; text-align: left; border: 1px solid transparent; background: transparent; border-radius: 14px; padding: 10px 12px;
+         cursor: pointer; display: grid; gap: 3px; }
+  .row:hover { background: var(--surface); }
+  .row[aria-current="true"] { background: var(--surface); border-color: var(--line); }
+  .row-top { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+  .row-top b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .row-top time { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .row-text { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-src { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+  .row-src .ico { color: var(--src); width: 14px; height: 14px; }
+  .none { color: var(--muted); font-size: 14px; padding: 12px; }
+  .ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.deleted { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
   .dot.awaiting_approval { background: var(--amber); } .dot.needs_human_review { background: var(--red); }
   .dot.approved, .dot.rollback_in_progress { background: var(--green); } .dot.context_only, .dot.rejected { background: var(--line); }
 
-  main { max-width: 1120px; margin: 0 auto; padding: 0 22px 80px; }
-  .hero { padding: 56px 0 28px; }
-  .hero h1 { font-size: clamp(36px, 6vw, 64px); line-height: 1.05; letter-spacing: -0.025em; margin: 0 0 14px; font-weight: 700; }
+  main { min-width: 0; padding: 0 28px 80px; }
+  .hero { padding: 40px 0 26px; }
+  .hero-top { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+  .hero-top .status { margin: 0; }
+  .tid { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .hero-top .pill-button { margin-left: auto; }
+  .pill-button.danger { color: var(--red); }
+  .pill-button.red { background: var(--red); }
+  .hero h1 { font-size: clamp(34px, 4.6vw, 58px); line-height: 1.05; letter-spacing: -0.025em; margin: 0 0 14px; font-weight: 700; }
+  .ask { background: var(--surface); border-radius: 18px; padding: 16px 18px; margin-bottom: 22px; border: 1px solid var(--line); }
+  .ask .actions { flex-wrap: wrap; }
+
+  /* How it connects: one lane per tool, dots placed by time, wires for each known link */
+  .map-panel { background: var(--surface); border-radius: 28px; padding: 30px 30px 24px; margin-bottom: 22px; }
+  .map { position: relative; margin-top: 4px; padding-top: 18px; }
+  .lane { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; height: 66px; border-top: 1px solid var(--line); }
+  .lane:last-of-type { border-bottom: 1px solid var(--line); }
+  .lane-name { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--src); }
+  .lane-track { position: relative; height: 100%; }
+  .sig { position: absolute; top: 50%; left: 50%; width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 50%; display: grid;
+         place-items: center; background: var(--surface); border: 2px solid var(--src); color: var(--src); z-index: 2; cursor: pointer;
+         text-decoration: none; transition: transform .15s, background .15s, color .15s; padding: 0; }
+  .sig:hover, .sig:focus-visible, .sig[aria-current="true"] { transform: scale(1.14); background: var(--src); color: #fff; }
+  .sig.fix { border-radius: 11px; }
+  .sig .ico { width: 17px; height: 17px; }
+  svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; overflow: visible; }
+  svg.wires path { fill: none; stroke-width: 2; }
+  svg.wires path.guess { stroke-dasharray: 6 5; }
+  .map.play svg.wires path { stroke-dashoffset: 0; animation: wire 1s .5s ease-out both; }
+  .map.play svg.wires path.guess { animation-name: fade; }
+  .wire-label { position: absolute; z-index: 3; transform: translate(-50%, -50%); font-size: 12px; font-weight: 600; padding: 2px 9px;
+                border-radius: 980px; background: var(--surface); border: 1.5px solid currentColor; white-space: nowrap; pointer-events: none; }
+  .axis { display: grid; grid-template-columns: 112px minmax(0, 1fr); font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .axis div { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted); margin-top: 12px; }
+  .legend span::before { content: ""; display: inline-block; width: 22px; vertical-align: middle; margin-right: 6px; border-top: 2px solid var(--c); }
+  .legend span.note::before { display: none; }
+  .legend span.dash::before { border-top-style: dashed; }
+  .picked { margin-top: 16px; border-radius: 16px; background: var(--bg); padding: 14px 16px; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
+  .picked .pi { color: var(--src); grid-row: span 3; } .picked .pi .ico { width: 20px; height: 20px; margin-top: 2px; }
+  .picked blockquote { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+  .picked .fine a { font-weight: 600; }
   .hero p.lede { font-size: clamp(19px, 2.2vw, 24px); color: var(--muted); margin: 0; max-width: 34em; line-height: 1.35; }
   .status { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; padding: 5px 12px;
             border-radius: 980px; background: var(--surface); margin-bottom: 18px; }
@@ -55,7 +111,7 @@
 
   /* The thread: one line through every agent, drawn once per new run */
   .thread-panel { background: var(--surface); border-radius: 28px; padding: 30px 30px 22px; margin-bottom: 22px; }
-  .thread-panel h2, .tile h2 { font-size: 24px; letter-spacing: -0.015em; margin: 0 0 4px; }
+  .thread-panel h2, .tile h2, .map-panel h2 { font-size: 24px; letter-spacing: -0.015em; margin: 0 0 4px; }
   .sub { color: var(--muted); font-size: 15px; margin: 0 0 26px; }
   .scroller { overflow-x: auto; padding-bottom: 6px; }
   .track { position: relative; display: grid; grid-template-columns: repeat(6, 1fr); align-items: start; min-width: 680px; }
@@ -129,6 +185,8 @@
            animation: rise .3s ease-out both; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25); }
 
   @keyframes draw { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+  @keyframes wire { from { stroke-dasharray: 1200; stroke-dashoffset: 1200; } to { stroke-dasharray: 1200; stroke-dashoffset: 0; } }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
   @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.85); } to { opacity: 1; transform: none; } }
   @keyframes rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
   @keyframes glow { from { background: color-mix(in srgb, var(--accent) 18%, transparent); } to { background: transparent; } }
@@ -136,8 +194,12 @@
   @keyframes blink { 50% { opacity: .25; } }
   @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
   @media (max-width: 600px) { #live-text, #copy { display: none; } .bar { gap: 10px; padding: 10px 16px; } }
-  @media (max-width: 860px) { .columns { grid-template-columns: 1fr; } .decision { position: static; } .hero { padding-top: 36px; }
-                              .thread-panel, .tile { padding: 22px; border-radius: 22px; } }
+  @media (max-width: 1180px) { .columns { grid-template-columns: 1fr; } .decision { position: static; } }
+  @media (max-width: 900px) { .shell { grid-template-columns: 1fr; }
+                              .list { position: static; height: auto; max-height: 46vh; border-right: 0; border-bottom: 1px solid var(--line); padding: 14px 16px; }
+                              main { padding: 0 16px 60px; } .hero { padding-top: 28px; }
+                              .thread-panel, .tile, .map-panel { padding: 22px; border-radius: 22px; }
+                              .lane, .axis { grid-template-columns: 44px minmax(0, 1fr); } .lane-name span { display: none; } }
 </style>
 </head>
 <body>
@@ -147,8 +209,18 @@
   <button class="pill-button quiet" id="copy" onclick="openReport()" disabled>Incident report</button>
   <button class="pill-button" onclick="openSheet()">Send test signal</button>
 </div></nav>
-<div class="switcher" id="switcher" aria-label="Incidents"></div>
-<main id="main"></main>
+<div class="shell">
+  <aside class="list" aria-label="Incidents">
+    <input class="search" id="search" type="search" placeholder="Search THR-7, KAN-7, 7b4a903, words" aria-label="Search incidents"
+           oninput="state.query = this.value; renderList()" onkeydown="if (event.key === 'Enter') pickFirstMatch()">
+    <div class="tabs" role="group" aria-label="Which incidents">
+      <button id="tab-open" aria-pressed="true" onclick="setTab('open')">Open</button>
+      <button id="tab-deleted" aria-pressed="false" onclick="setTab('deleted')">Deleted</button>
+    </div>
+    <ul class="rows" id="rows"></ul>
+  </aside>
+  <main id="main"></main>
+</div>
 
 <dialog id="sheet">
   <h2>Send a test signal</h2>
@@ -194,8 +266,22 @@ const REASONS = {  // review_reason values, Table 11 of the v2.0 report
   tool_denied: ["A guardrail blocked an agent's tool call.", "Report it to the team. Nothing was stored."],
 };
 const SOURCE_COLOR = {github: "var(--indigo)", cartnow: "var(--red)", monitor: "var(--teal)", support: "var(--amber)", slack: "var(--green)", jira: "var(--accent)"};
+const SOURCE_NAME = {github: "GitHub", cartnow: "CartNow", monitor: "Monitor", support: "Support", slack: "Slack", jira: "Jira"};
+const SOURCE_KIND = {github: "push", cartnow: "crash report", monitor: "alert", support: "support report", slack: "message", jira: "ticket"};
+const LANE_ORDER = ["github", "cartnow", "monitor", "jira", "slack", "support"];
+const ICON_PATHS = {   // simple line icons drawn for ThreadLine (not the tools' own logos)
+  github: '<circle cx="8" cy="8" r="2.6"/><path d="M1.5 8h3.9M10.6 8h3.9"/>',
+  fix: '<circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="8" r="1.6"/><path d="M4.5 5.1v5.8M4.5 5.6c0 2.4 2.2 2.4 5.4 2.4"/>',
+  cartnow: '<path d="M8 2.2l6.2 11H1.8z"/><path d="M8 6.6v3.1M8 11.6v.1"/>',
+  monitor: '<path d="M1.5 8.5h3l1.8-4 3 8 1.9-4h3.3"/>',
+  jira: '<path d="M2 4h12v2.6a1.4 1.4 0 0 0 0 2.8V12H2V9.4a1.4 1.4 0 0 0 0-2.8z"/><path d="M6.5 6.3v3.4"/>',
+  slack: '<path d="M2.5 3h11v7.5H6.8L3.8 13v-2.5H2.5z"/>',
+  support: '<circle cx="8" cy="5.4" r="2.7"/><path d="M2.8 14c.7-2.7 2.7-4.1 5.2-4.1s4.5 1.4 5.2 4.1"/>',
+};
+const icon = key => `<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">${ICON_PATHS[key] || ICON_PATHS.support}</svg>`;
 const state = {selected: new URLSearchParams(location.search).get("thread"),   // a Slack link opens one incident
-               lastDetail: "", lastRun: "", open: null, seen: {}, counts: null, flash: null, data: null};
+               lastDetail: "", lastRun: "", open: null, seen: {}, counts: null, flash: null, data: null,
+               tab: "open", query: "", rows: [], ask: null, picked: null};
 
 const $ = id => document.getElementById(id);
 function esc(value) {   // every outside text goes through here: it is shown, never run
@@ -224,15 +310,17 @@ async function refresh() {
     const [health, rows] = await Promise.all([api("/health"), api("/overview")]);
     $("live").className = "live";
     $("live-text").textContent = `Live, Narrator uses ${health.narrator === "gemini" ? "Gemini" : "rules"}`;
-    if (!rows.some(r => r.thread_id === state.selected)) state.selected = rows.length ? rows[0].thread_id : null;
-    if (state.counts) rows.forEach(r => {          // tell the person when something arrives, whichever incident is open
+    const chosen = rows.find(r => r.thread_id === state.selected);
+    if (!chosen) state.selected = (rows.find(r => !r.deleted) || rows[0] || {}).thread_id || null;
+    else if (chosen.deleted && state.tab === "open" && !state.counts) state.tab = "deleted";   // a link to a deleted incident
+    if (state.counts) rows.filter(r => !r.deleted).forEach(r => {   // tell the person when something arrives, whichever incident is open
       const before = state.counts[r.thread_id];
       if (before === undefined) toast(`New incident ${r.thread_id} on ${title(r.service)}`);
       else if (r.signals > before) toast(`${r.signals - before} new signal${r.signals - before > 1 ? "s" : ""} in ${r.thread_id}`);
     });
     state.counts = Object.fromEntries(rows.map(r => [r.thread_id, r.signals]));
-    $("switcher").innerHTML = rows.map(r => `<button class="incident" aria-current="${r.thread_id === state.selected}"
-        onclick="pick('${esc(r.thread_id)}')"><i class="dot ${esc(r.status)}"></i>${esc(r.thread_id)} ${esc(title(r.service))}</button>`).join("");
+    state.rows = rows;
+    renderList();
     if (!rows.length) { $("main").innerHTML = emptyState(); $("copy").disabled = true; return; }
     await showThread(state.selected);
   } catch (error) {
@@ -242,10 +330,51 @@ async function refresh() {
 }
 
 function pick(id) {
-  state.selected = id; state.lastDetail = ""; state.open = null; state.flash = null;
+  state.selected = id; state.lastDetail = ""; state.open = null; state.flash = null; state.ask = null; state.picked = null;
   history.replaceState(null, "", `?thread=${encodeURIComponent(id)}`);   // reload or share keeps this incident
   refresh();
 }
+
+// ---- The incident list: search, Open and Deleted ----
+function matches(r, query) {
+  const q = query.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!q) return true;
+  const number = r.thread_id.replace(/\D/g, "").replace(/^0+/, "");
+  if (/^(thr)?[- ]?\d+$/.test(q)) return q.replace(/\D/g, "").replace(/^0+/, "") === number;   // "7", "007", "thr7", "THR-007"
+
+  const words = [r.thread_id, "thr" + number, r.service || "", r.headline || "", ...(r.signal_ids || []),
+                 ...(r.sources || []).map(s => SOURCE_NAME[s] || s)].join(" ").toLowerCase();
+  return words.includes(q);
+}
+function visibleRows() {
+  const pool = state.rows.filter(r => r.deleted === (state.tab === "deleted") && matches(r, state.query));
+  const q = state.query.replace(/\D/g, "").replace(/^0+/, "");
+  return pool.sort((a, b) => (b.thread_id.replace(/\D/g, "").replace(/^0+/, "") === q) - (a.thread_id.replace(/\D/g, "").replace(/^0+/, "") === q));
+}
+function renderList() {
+  const open = state.rows.filter(r => !r.deleted).length, gone = state.rows.length - open;
+  $("tab-open").textContent = `Open ${open}`; $("tab-deleted").textContent = `Deleted ${gone}`;
+  $("tab-open").setAttribute("aria-pressed", String(state.tab === "open"));
+  $("tab-deleted").setAttribute("aria-pressed", String(state.tab === "deleted"));
+  const rows = visibleRows();
+  $("rows").innerHTML = rows.length ? rows.map(r => `<li><button class="row" aria-current="${r.thread_id === state.selected}" onclick="pick('${esc(r.thread_id)}')">
+      <span class="row-top"><i class="dot ${esc(r.status)}"></i><b>${esc(r.thread_id)}</b> ${esc(title(r.service))}<time>${esc(when(r.last_activity))}</time></span>
+      <span class="row-text">${esc(r.headline)}</span>
+      <span class="row-src">${(r.sources || []).map(src => `<span style="--src:${SOURCE_COLOR[src] || "var(--muted)"}" title="${esc(SOURCE_NAME[src] || src)}">${icon(src)}</span>`).join("")}
+        ${r.signals} signal${r.signals === 1 ? "" : "s"}</span></button></li>`).join("")
+    : `<li class="none">${state.query ? `No ${state.tab} incident matches “${esc(state.query)}”.${elsewhere()}` : state.tab === "deleted" ? "No deleted incidents." : "No open incidents."}</li>`;
+}
+function when(iso) {   // time for today, date for older incidents
+  const d = new Date(iso);
+  return d.toDateString() === new Date().toDateString() ? clock(iso) : day(iso);
+}
+function setTab(tab) { state.tab = tab; renderList(); }
+function elsewhere() {   // the search found nothing here, but maybe in the other tab
+  const other = state.tab === "open" ? "deleted" : "open";
+  const n = state.rows.filter(r => r.deleted === (other === "deleted") && matches(r, state.query)).length;
+  return n ? ` <button class="pill-button quiet" onclick="setTab('${other}')">${n} in ${other === "deleted" ? "Deleted" : "Open"}</button>` : "";
+}
+function pickFirstMatch() { const first = visibleRows()[0]; if (first) pick(first.thread_id); }
 
 function emptyState() {
   return `<div class="empty"><h1>No incidents yet.</h1><p>Push to CartNow, or send a test signal to watch the five agents work.</p>
@@ -269,11 +398,173 @@ async function showThread(id) {
   const nodes = buildNodes(run, data.approvals);
   if (!state.open) state.open = (nodes.find(n => n.state === "warn" || n.state === "blocked") || nodes[4]).key;
   const flagged = flaggedIds(run);
-  $("main").innerHTML = hero(data, signals, run, flagged) + notice(run) + pipeline(nodes, play) +
+  const askKeep = {by: $("ask-by")?.value || "", reason: $("ask-reason")?.value || ""};
+  $("main").innerHTML = hero(data, signals, run, flagged) + askPanel(data) + deletedNotice(data) + notice(run)
+    + mapPanel(data, signals, play) + pipeline(nodes, play) +
     `<div class="columns"><section class="tile"><h2>Evidence</h2><p class="sub">Exact words from each source, oldest first. Never edited.</p>
-      ${evidence(signals, run, fresh, flagged)}</section>${decision(data.approvals)}</div>`;
+      ${evidence(signals, run, fresh, flagged)}</section>${decision(data.approvals, data.thread.status === "deleted")}</div>`;
   if ($("by")) { $("by").value = keep.by; $("reason").value = keep.reason; }
+  if ($("ask-by")) { $("ask-by").value = askKeep.by; $("ask-reason").value = askKeep.reason; }
   $("copy").disabled = false;
+  layoutMap();
+}
+
+// ---- How it connects: lanes per tool, dots by time, wires for the links ThreadLine knows ----
+function signalsWithFixes(data, signals) {   // the signals, plus each revert pull request ThreadLine opened
+  const fixes = data.approvals.filter(p => p.execution && p.execution.status === "pr_opened").map(p => ({
+    signal_id: `PR-${p.execution.number}`, source: "github", fix: true, timestamp: p.decided_at,
+    content: `Revert pull request #${p.execution.number}, opened after ${p.proposal_id} was approved by ${p.decided_by}`,
+    url: p.execution.url, of: p.action.rollback && p.action.rollback.change_signal_id, number: p.execution.number}));
+  return [...signals.map(s => ({...s, url: (data.links || {})[s.signal_id]})), ...fixes]
+    .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+}
+
+function wiresFor(data, items) {   // [from, to, label, kind]; kind: guess (dashed) | ref | fix
+  const runs = data.runs.filter(r => r.result && r.result.attribution);
+  const att = runs.length ? runs[runs.length - 1].result.attribution : null;
+  const byId = Object.fromEntries(items.map(i => [i.signal_id, i])), wires = [], seen = new Set();
+  const add = (a, b, label, kind) => { const k = a + ">" + b; if (a !== b && !seen.has(k) && byId[a] && byId[b]) { seen.add(k); wires.push([a, b, label, kind]); } };
+  if (att && att.attributed_change_signal_id) {
+    const change = byId[att.attributed_change_signal_id];
+    const failure = change && items.find(i => !i.fix && i.source !== "github" && new Date(i.timestamp) >= new Date(change.timestamp));
+    if (failure) {
+      const gap = Math.round((new Date(failure.timestamp) - new Date(change.timestamp)) / 1000);
+      add(change.signal_id, failure.signal_id, `Suspected trigger, ${att.confidence}, ${gap < 120 ? gap + " s" : Math.round(gap / 60) + " min"} later`, "guess");
+    }
+  }
+  for (const a of items) for (const b of items) {
+    if (a === b || a.fix || b.fix) continue;
+    if (a.content.includes(b.signal_id)) add(b.signal_id, a.signal_id, "Error reference", "ref");
+    const key = b.source === "jira" ? b.signal_id.replace("SIG-JR-", "") : null;
+    if (key && a.source !== "jira" && new RegExp(`\\b${key}\\b`).test(a.content)) add(b.signal_id, a.signal_id, `Same ticket ${key}`, "ref");
+  }
+  for (const f of items.filter(i => i.fix)) {
+    add(f.of, f.signal_id, `Revert PR #${f.number}`, "fix");
+    const merge = items.find(i => i.source === "github" && !i.fix && i.content.includes(`Merge pull request #${f.number} `));
+    if (merge) add(f.signal_id, merge.signal_id, "Merged", "fix");
+  }
+  return wires;
+}
+
+function mapPanel(data, signals, play) {
+  const items = signalsWithFixes(data, signals);
+  if (!items.length) return "";
+  state.mapItems = items; state.mapWires = wiresFor(data, items);
+  const lanes = LANE_ORDER.filter(src => items.some(i => i.source === src))
+    .concat([...new Set(items.map(i => i.source))].filter(src => !LANE_ORDER.includes(src)));
+  const times = items.map(i => new Date(i.timestamp).getTime()), t0 = Math.min(...times), t1 = Math.max(...times);
+  const frac = t => t1 === t0 ? 0.5 : (new Date(t).getTime() - t0) / (t1 - t0);
+  const dot = i => {
+    const label = `${SOURCE_NAME[i.source] || i.source} ${i.fix ? "pull request" : SOURCE_KIND[i.source] || "signal"}, ${clock(i.timestamp)}: ${i.content}`;
+    const attrs = `class="sig${i.fix ? " fix" : ""}" data-id="${esc(i.signal_id)}" data-f="${frac(i.timestamp)}" title="${esc(label)}"
+      aria-current="${state.picked === i.signal_id}"`;
+    return i.url ? `<a ${attrs} href="${esc(i.url)}" target="_blank" rel="noopener" aria-label="${esc(label)}. Opens in ${esc(SOURCE_NAME[i.source] || "a new tab")}">${icon(i.fix ? "fix" : i.source)}</a>`
+                 : `<button ${attrs} aria-label="${esc(label)}">${icon(i.source)}</button>`;
+  };
+  const wireKinds = new Set(state.mapWires.map(w => w[3]));
+  return `<section class="map-panel"><h2>How it connects</h2>
+    <p class="sub">Every dot is one signal, placed by time. Select a dot to open it where it came from: the commit, the ticket or the Slack message.</p>
+    <div class="map ${play ? "play" : ""}" id="map" onmouseover="hoverDot(event)" onfocusin="hoverDot(event)" onclick="hoverDot(event)">
+      ${lanes.map(src => `<div class="lane" style="--src:${SOURCE_COLOR[src] || "var(--muted)"}"><div class="lane-name">${icon(src)}<span>${esc(SOURCE_NAME[src] || src)}</span></div>
+        <div class="lane-track">${items.filter(i => i.source === src).map(dot).join("")}</div></div>`).join("")}
+      <svg class="wires" id="wires" aria-hidden="true"></svg></div>
+    <div class="axis"><span></span><div><span>${esc(clock(new Date(t0).toISOString()))}</span><span>${t1 > t0 ? esc(clock(new Date(t1).toISOString())) : ""}</span></div></div>
+    <div class="legend">${wireKinds.has("guess") ? `<span class="dash" style="--c:var(--indigo)">Change Attributor's hypothesis</span>` : ""}
+      ${wireKinds.has("ref") ? `<span style="--c:var(--muted)">One signal names the other</span>` : ""}
+      ${wireKinds.has("fix") ? `<span style="--c:var(--green)">The fix</span>` : ""}
+      <span class="note">All dots are in ${esc(data.thread.thread_id)}: same service, each within 30 minutes of the one before</span></div>
+    <div class="picked" id="picked">${pickedHtml(items.find(i => i.signal_id === state.picked) || items[items.length - 1])}</div></section>`;
+}
+
+function pickedHtml(i) {
+  const where = SOURCE_NAME[i.source] || i.source;
+  const action = i.url ? `<a href="${esc(i.url)}" target="_blank" rel="noopener">Open in ${esc(where)}</a>`
+               : i.source === "cartnow" ? "CartNow crash reports have no outside page. This is the full report."
+               : "No outside page for this signal.";
+  return `<span class="pi" style="--src:${SOURCE_COLOR[i.source] || "var(--muted)"}">${icon(i.fix ? "fix" : i.source)}</span>
+    <span class="fine">${esc(where)} ${esc(i.fix ? "pull request" : SOURCE_KIND[i.source] || "signal")}, ${esc(clock(i.timestamp))} on ${esc(day(i.timestamp))}</span>
+    <blockquote>“${esc(i.content)}”</blockquote><span class="fine">${esc(i.signal_id)}. ${action}</span>`;
+}
+
+function hoverDot(event) {
+  const el = event.target.closest(".sig");
+  if (!el || !state.mapItems) return;
+  const item = state.mapItems.find(i => i.signal_id === el.dataset.id);
+  if (!item || state.picked === item.signal_id) return;
+  state.picked = item.signal_id;
+  document.querySelectorAll(".sig").forEach(d => d.setAttribute("aria-current", String(d === el)));
+  $("picked").innerHTML = pickedHtml(item);
+}
+
+function layoutMap() {   // place the dots in pixels (no two overlap), then draw the wires between them
+  const map = $("map");
+  if (!map) return;
+  map.querySelectorAll(".lane-track").forEach(track => {
+    const width = track.clientWidth, pad = 22, gap = 40;
+    const dots = [...track.querySelectorAll(".sig")].map(d => ({d, x: pad + Number(d.dataset.f) * (width - 2 * pad)})).sort((a, b) => a.x - b.x);
+    dots.forEach((p, k) => { if (k && p.x - dots[k - 1].x < gap) p.x = dots[k - 1].x + gap; });
+    const last = dots.length ? dots[dots.length - 1].x : 0;
+    if (last > width - pad && dots.length > 1) {       // too many to fit: squeeze, keeping the order
+      const first = dots[0].x, span = Math.max(width - pad - first, 1);
+      dots.forEach(p => { p.x = first + (p.x - first) * span / (last - first); });
+    }
+    dots.forEach(p => { p.d.style.left = `${p.x}px`; });
+  });
+  const svg = $("wires"), box = map.getBoundingClientRect();
+  map.querySelectorAll(".wire-label").forEach(l => l.remove());
+  const centre = id => { const el = map.querySelector(`.sig[data-id="${CSS.escape(id)}"]`); if (!el) return null;
+    const r = el.getBoundingClientRect(); return {x: r.left + r.width / 2 - box.left, y: r.top + r.height / 2 - box.top}; };
+  const COLORS = {guess: "var(--indigo)", ref: "var(--muted)", fix: "var(--green)"}, placed = [];
+  svg.innerHTML = (state.mapWires || []).map(([a, b, label, kind]) => {
+    const p = centre(a), q = centre(b);
+    if (!p || !q) return "";
+    const same = Math.abs(p.y - q.y) < 4, mid = {x: (p.x + q.x) / 2, y: same ? p.y - 30 : (p.y + q.y) / 2};
+    const d = same ? `M${p.x} ${p.y} C${p.x} ${p.y - 40} ${q.x} ${q.y - 40} ${q.x} ${q.y}`
+                   : `M${p.x} ${p.y} C${p.x} ${mid.y} ${q.x} ${mid.y} ${q.x} ${q.y}`;
+    while (placed.some(o => Math.abs(o.x - mid.x) < 150 && Math.abs(o.y - mid.y) < 22)) mid.y += same ? -24 : 24;   // keep labels apart
+    mid.y = Math.max(mid.y, 10);
+    placed.push({...mid});
+    const tag = document.createElement("span");
+    tag.className = "wire-label"; tag.textContent = label; tag.style.top = `${mid.y}px`; tag.style.color = COLORS[kind];
+    map.append(tag);
+    const half = tag.offsetWidth / 2;                   // never let a label hang off the edge
+    tag.style.left = `${Math.min(Math.max(mid.x, half + 2), box.width - half - 2)}px`;
+    return `<path class="${kind}" d="${d}" stroke="${COLORS[kind]}"/>`;
+  }).join("");
+}
+window.addEventListener("resize", () => { clearTimeout(state.resizing); state.resizing = setTimeout(layoutMap, 120); });
+
+// ---- Delete and restore (nothing is erased; the number is never used again) ----
+function askPanel(data) {
+  if (!state.ask || state.ask.thread !== data.thread.thread_id) return "";
+  const del = state.ask.mode === "delete", id = esc(data.thread.thread_id);
+  return `<div class="ask" role="dialog" aria-label="${del ? "Delete" : "Restore"} ${id}"><strong>${del ? `Delete ${id}?` : `Restore ${id}?`}</strong>
+    <p class="fine">${del ? "It moves to Deleted and any proposal waiting for a decision is withdrawn. Nothing is erased, new signals start a new incident, and the number " + id + " is never used again."
+                         : "It returns to Open. New signals can join it again if they arrive within 30 minutes of its last activity."}</p>
+    <input class="field" id="ask-by" placeholder="Your name" aria-label="Your name">
+    <input class="field" id="ask-reason" placeholder="Why (for example: test data)" aria-label="Reason">
+    <div class="actions"><button class="pill-button ${del ? "red" : ""}" id="ask-go" onclick="confirmAsk()">${del ? "Delete" : "Restore"}</button>
+      <button class="pill-button quiet" onclick="state.ask = null; state.lastDetail = ''; showThread(state.selected)">Cancel</button></div>
+    <p class="fine" id="ask-error" role="status"></p></div>`;
+}
+function askFor(mode) { state.ask = {mode, thread: state.selected}; state.lastDetail = ""; showThread(state.selected).then(() => $("ask-by") && $("ask-by").focus()); }
+async function confirmAsk() {
+  const button = $("ask-go"); if (button.disabled) return;
+  button.disabled = true;
+  const {mode, thread} = state.ask;
+  try {
+    await api(`/threads/${encodeURIComponent(thread)}/${mode}`, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({by: $("ask-by").value, reason: $("ask-reason").value})});
+    state.ask = null; state.tab = mode === "delete" ? "deleted" : "open";
+    toast(mode === "delete" ? `${thread} moved to Deleted` : `${thread} restored`);
+    state.lastDetail = ""; refresh();
+  } catch (error) { $("ask-error").textContent = error.message === "a name is required" ? "Type your name first." : error.message; button.disabled = false; }
+}
+function deletedNotice(data) {
+  if (data.thread.status !== "deleted") return "";
+  const last = (data.history || []).filter(h => h.event === "deleted").pop() || {};
+  return `<div class="notice calm" role="status"><strong>Deleted${last.by ? ` by ${esc(last.by)}` : ""}${last.at ? ` on ${esc(day(last.at))} at ${esc(clock(last.at))}` : ""}.</strong>
+    ${last.reason ? `Reason: ${esc(last.reason)}. ` : ""}Kept for the record. New signals never join a deleted incident.</div>`;
 }
 
 function flaggedIds(run) {   // signals in this thread that G2 flagged, from the latest run's trace
@@ -293,9 +584,13 @@ function hero(data, signals, run, flagged) {
              : status === "context_only" ? " The latest signal is a code change, so nobody is asked anything."
              : status === "rollback_in_progress" ? ` Revert pull request #${r.rollback_pr.number} is already open, so nobody is asked again.` : "";
   const g = r.guardrails || {};
-  return `<section class="hero"><span class="status"><i class="dot ${esc(shown)}"></i>${esc(STATUS[shown] || shown)}</span>
-    <h1>${esc(title(data.thread.service))} incident</h1><p class="lede">${esc(since + next)}</p>
-    <div class="meta"><span>${esc(data.thread.thread_id)}</span>
+  const gone = data.thread.status === "deleted";
+  return `<section class="hero"><div class="hero-top"><span class="status"><i class="dot ${gone ? "deleted" : esc(shown)}"></i>${gone ? "Deleted" : esc(STATUS[shown] || shown)}</span>
+      <span class="tid">${esc(data.thread.thread_id)}</span>
+      ${gone ? `<button class="pill-button quiet" onclick="askFor('restore')">Restore</button>`
+             : `<button class="pill-button quiet danger" onclick="askFor('delete')">Delete incident</button>`}</div>
+    <h1>${esc(title(data.thread.service))} incident</h1><p class="lede">${esc(since + (gone ? "" : next))}</p>
+    <div class="meta">
       <span class="${flagged.size ? "bad" : "ok"}">${flagged.size ? `${flagged.size} injection attempt${flagged.size > 1 ? "s" : ""} flagged` : "No injection attempt"}</span>
       <span class="ok">${g.redactions || 0} secrets removed</span>
       <span class="${(g.cause_words || []).length ? "bad" : "ok"}">${(g.cause_words || []).length ? "Unverified cause words: " + esc(g.cause_words.join(", ")) : "No unverified cause claims"}</span></div></section>`;
@@ -413,8 +708,8 @@ function evidence(signals, run, fresh, flagged) {
     <blockquote>“${esc(s.content)}”</blockquote><span class="who">${esc(s.signal_id)}</span></li>`).join("")}</ol>`;
 }
 
-function decision(approvals) {
-  const pending = approvals.find(p => p.status === "pending");
+function decision(approvals, gone) {
+  const pending = gone ? null : approvals.find(p => p.status === "pending");
   const flash = state.flash && state.flash.thread === state.selected ? state.flash : null;
   let html = `<aside class="tile decision"><h2>Next step</h2>`;
   if (pending) {
@@ -427,7 +722,7 @@ function decision(approvals) {
         <button class="pill-button dark" onclick="decide('${esc(pending.proposal_id)}', 'reject')">Reject</button></div>
       <p class="fine">${a.rollback ? `Approving opens a revert pull request in ${esc(a.rollback.repository)} for ${esc(a.rollback.change_signal_id)}
         (runbook ${esc(a.rollback.runbook_id)}). A person still merges it on GitHub.` : "Approving records your consent. Nothing runs automatically."}</p>`;
-  } else html += `<p class="fine">Nothing is waiting for a decision on this incident.</p>`;
+  } else html += `<p class="fine">${gone ? "This incident is deleted. Restore it to decide anything." : "Nothing is waiting for a decision on this incident."}</p>`;
   if (flash) html += `<div class="flash ${flash.ok ? "ok" : "no"}" role="status"><svg width="34" height="34" viewBox="0 0 34 34" fill="none" stroke-width="3">
       <circle cx="17" cy="17" r="15"/><path d="${flash.ok ? "M10 17.5l5 5 9-10" : "M12 12l10 10M22 12l-10 10"}" stroke-linecap="round"/></svg><span>${esc(flash.text)}${flash.url ? ` <a href="${esc(flash.url)}" target="_blank" rel="noopener">Open it on GitHub</a>` : ""}</span></div>`;
   if (approvals.length) html += `<ul class="history">${approvals.slice().reverse().map(p => `<li><b>${esc(p.proposal_id)}</b>
@@ -487,7 +782,7 @@ function reportText() {   // the consolidated incident report (v2.0 report, Sect
   const shown = decided ? `${title(decided.status)} by ${decided.decided_by}` : STATUS[r.status] || "no run";
   return [`INCIDENT ${d.thread.thread_id} | service: ${d.thread.service || "unknown"} | ${shown}`, "", "TIMELINE (exact quotes)",
     ...Object.values(d.thread.signals).sort((x, y) => new Date(x.timestamp) - new Date(y.timestamp))
-      .map(s => `  ${clock(s.timestamp)}  ${s.source}  "${s.content}"  [${s.signal_id}]`), "",
+      .map(s => `  ${clock(s.timestamp)}  ${s.source}  "${s.content}"  [${s.signal_id}]${(d.links || {})[s.signal_id] ? "  " + d.links[s.signal_id] : ""}`), "",
     `POSSIBLE CONTRIBUTING CHANGE (hypothesis): ${a.attributed_change_signal_id ? `${a.attributed_change_signal_id}, confidence ${a.confidence}` : "none identified"}`,
     `GUARDRAIL NOTES: ${flagged.size ? `${flagged.size} injection attempt(s) flagged` : "no injection attempt"}; cause words: ${(g.cause_words || []).join(", ") || "none"}; secrets removed: ${g.redactions || 0}`,
     `PROPOSED NEXT STEP (draft, not executed): ${pending ? `${pending.action.proposal} [${(pending.action.cited_signals || []).join(", ")}]` : "none waiting"}`].join("\n");
