@@ -16,6 +16,7 @@ or http://127.0.0.1:8000/docs to try every endpoint in the browser.
 """
 
 from __future__ import annotations
+import contextlib
 import json
 import os
 import threading
@@ -34,8 +35,19 @@ from service.sources import (KNOWN_SERVICES, fallback_link, github_push_link, gi
                              slack_bot_ids, slack_message_link, slack_message_signal, verify_signature,
                              verify_slack_signature)
 from service.storage import Database, DbApprovalQueue, DbThreadStore
+from service import mcp_server
 
-app = FastAPI(title="ThreadLine", description="Shared incident context for responders and agents.")
+MCP_APP = mcp_server.http_app()      # /mcp: the same incidents for AI clients such as Claude (read only)
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    async with mcp_server.mcp.session_manager.run():   # MCP needs this running while the service is up
+        yield
+
+
+app = FastAPI(title="ThreadLine", description="Shared incident context for responders and agents.", lifespan=lifespan)
+app.mount("/mcp", MCP_APP)
 
 # One database, store, approval queue and Supervisor for the whole service.
 DB = Database()                      # DATABASE_URL, or a local SQLite file by default
@@ -156,10 +168,12 @@ def links_for(thread: dict) -> dict:
     return {sid: url for sid, url in links.items() if url}
 
 
-def reviewed_after(thread_id: str, when: str) -> dict | None:
-    """The latest "reviewed" entry written after the given time, if any."""
+def reviewed_after(thread_id: str, when: str | None) -> dict | None:
+    """The latest "reviewed" entry written after the given time, if any. Runs recorded before
+    Dec 11 have no time (timings were added then): any review counts for those."""
+    since = datetime.fromisoformat(when).replace(microsecond=0) if when else None
     later = [h for h in STORE.history(thread_id)
-             if h["event"] == "reviewed" and datetime.fromisoformat(h["at"]) >= datetime.fromisoformat(when).replace(microsecond=0)]
+             if h["event"] == "reviewed" and (since is None or datetime.fromisoformat(h["at"]) >= since)]
     return later[-1] if later else None
 
 
@@ -258,7 +272,7 @@ def overview():
                         if p["proposal_id"] == last.get("approval_id")), {})
         if status == "awaiting_approval" and decided.get("status") in {"approved", "rejected", "superseded"}:
             status = decided["status"]           # the person (or a newer proposal) already answered it
-        if status == "needs_human_review" and reviewed_after(thread["thread_id"], runs[-1]["finished_at"]):
+        if status == "needs_human_review" and reviewed_after(thread["thread_id"], runs[-1].get("finished_at")):
             status = "reviewed"                  # a person looked at it after the latest run
         signals = sorted(thread["signals"].values(), key=lambda s: datetime.fromisoformat(s["timestamp"]))
         reports = [s for s in signals if s["source"] != "github"] or signals
@@ -368,3 +382,6 @@ def home():
 def dashboard():
     """The one page dashboard (v2.0 report, Section 5.3). It reads the API and sends only human decisions."""
     return DASHBOARD.read_text(encoding="utf-8")
+
+
+mcp_server.attach(overview, thread_detail, pending_approvals)   # the MCP tools read through these
