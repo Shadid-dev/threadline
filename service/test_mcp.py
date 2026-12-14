@@ -53,6 +53,15 @@ class McpServerTests(unittest.TestCase):
         waiting = call("pending_decisions").structured_content["result"]
         self.assertIn(approval_id, [p["proposal_id"] for p in waiting])
 
+    def test_older_proposals_without_text_still_list(self):
+        # Proposals saved before Dec 11 have a kind but no written proposal (live data, Dec 13).
+        thread_id = self.client.post("/signals", json=dict(CRASH, signal_id="SIG-CN-090100-MCP2")).json()["correlation"]["thread_id"]
+        old = service.QUEUE.submit(thread_id, {"kind": "inspect_evidence", "cited_signals": ["SIG-CN-090100-MCP2"],
+                                               "requires_human_approval": True}, {})
+        waiting = {p["proposal_id"]: p for p in call("pending_decisions").structured_content["result"]}
+        self.assertEqual(waiting[old]["proposal"], "inspect evidence")
+        self.assertEqual(call("get_incident", {"thread_id": thread_id}).structured_content["waiting_for_decision"]["proposal_id"], old)
+
     def test_unknown_incident_is_a_clear_error(self):
         result = call("get_incident", {"thread_id": "THR-999"})
         self.assertTrue(result.is_error)
