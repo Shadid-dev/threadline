@@ -6,6 +6,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 os.environ["GEMINI_API_KEY"] = ""          # tests never call Gemini
 os.environ["GITHUB_WEBHOOK_SECRET"] = "test-secret"
@@ -107,6 +108,18 @@ class SlackSourceTests(unittest.TestCase):
         self.assertIsNone(slack_message_signal(bot))        # ThreadLine's own posts must never loop back
         self.assertIsNone(slack_message_signal(edit))
 
+    def test_posts_from_an_accepted_app_become_signals_but_never_our_own(self):
+        text = 'New support ticket KAN-7 (Paying or checkout) from a CartNow customer: "I cannot pay"'
+        cartnow = {"type": "event_callback", "api_app_id": "A-THREADLINE",
+                   "event": {"type": "message", "subtype": "bot_message", "bot_id": "B-CN", "text": text,
+                             "ts": "1797012400.000100", "bot_profile": {"id": "B-CN", "app_id": "A-CARTNOW"}}}
+        signal = slack_message_signal(cartnow, {"A-CARTNOW"})
+        self.assertEqual((signal["source"], signal["service"]), ("slack", "checkout"))
+        self.assertIsNone(slack_message_signal(cartnow))                       # not on the list: ignored
+        self.assertIsNotNone(slack_message_signal(cartnow, {"B-CN"}))         # the bot id works as well
+        ours = {**cartnow, "api_app_id": "A-CARTNOW"}                          # ThreadLine's own app id
+        self.assertIsNone(slack_message_signal(ours, {"A-CARTNOW"}))         # never, even if listed by mistake
+
     def test_signature_must_match_and_be_recent(self):
         body = json.dumps(MESSAGE).encode()
         h = slack_headers(body)
@@ -126,6 +139,19 @@ class SlackSourceTests(unittest.TestCase):
         self.assertEqual(ok.json()["accepted"], "SIG-SL-1797012345-678900")
         self.assertTrue(any("SIG-SL-1797012345-678900" in t["signals"] for t in client.get("/threads").json()))
 
+    def test_endpoint_lists_ignored_apps_and_accepts_listed_ones(self):
+        client = TestClient(service.app)
+        post = {"type": "event_callback", "api_app_id": "A-THREADLINE",
+                "event": {"type": "message", "subtype": "bot_message", "bot_id": "B-CN", "ts": "1797012500.000200",
+                          "text": "New support ticket KAN-9 (Paying or checkout)", "bot_profile": {"name": "CartNow Support"}}}
+        body = json.dumps(post).encode()
+        with mock.patch.dict(os.environ, {"SLACK_ACCEPT_BOTS": ""}):
+            self.assertIn("ignored", client.post("/ingest/slack", content=body, headers=slack_headers(body)).json())
+        self.assertEqual(client.get("/health").json()["slack_bots_ignored"].get("B-CN"), "CartNow Support")
+        with mock.patch.dict(os.environ, {"SLACK_ACCEPT_BOTS": "A-OTHER, B-CN"}):
+            ok = client.post("/ingest/slack", content=body, headers=slack_headers(body)).json()
+        self.assertEqual(ok["accepted"], "SIG-SL-1797012500-000200")
+
 
 class JiraSourceTests(unittest.TestCase):
     def test_new_ticket_becomes_a_signal(self):
@@ -141,6 +167,11 @@ class JiraSourceTests(unittest.TestCase):
         self.assertEqual(signal["content"], "Ticket SUP-13: Help. Blank page")
         self.assertIsNone(signal["service"])                          # no service named: missing_service review
         self.assertIsNone(jira_issue_signal(dict(TICKET, webhookEvent="jira:issue_updated")))
+
+    def test_service_label_from_cartnow_help_form_wins(self):
+        labelled = {**TICKET, "issue": {"key": "KAN-7", "fields": {"summary": "An order I placed: no email yet",
+                                                                   "labels": ["cartnow-support", "Checkout"]}}}
+        self.assertEqual(jira_issue_signal(labelled)["service"], "checkout")
 
     def test_endpoint_rejects_unsigned_and_accepts_signed_tickets(self):
         client = TestClient(service.app)

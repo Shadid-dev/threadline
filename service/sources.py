@@ -69,21 +69,41 @@ def github_push_signal(payload: dict) -> dict | None:
             "content": f"Push to {repo} main by {who}: {title} ({short})"}
 
 
-def slack_message_signal(payload: dict) -> dict | None:
-    """A new message written by a person -> one signal. Edits, joins and bot posts -> None.
-    Ignoring bot posts matters: ThreadLine's own messages in #incidents must not become signals."""
+def slack_bot_ids(payload: dict) -> set[str]:
+    """Every id that names the app or bot behind a Slack post (empty for a person's message)."""
+    event = payload.get("event") or {}
+    profile = event.get("bot_profile") or {}
+    return {i for i in (event.get("bot_id"), event.get("app_id"), profile.get("id"), profile.get("app_id")) if i}
+
+
+def slack_message_signal(payload: dict, accept_bots: set[str] | frozenset = frozenset()) -> dict | None:
+    """A new message in #incidents -> one signal. Edits, joins and most bot posts -> None.
+
+    A person's message is always accepted. A bot's post is accepted only when one of its ids is in
+    accept_bots (SLACK_ACCEPT_BOTS, e.g. the CartNow Support app) and it is not ThreadLine itself:
+    ThreadLine's own notices in #incidents must never come back as signals.
+    """
     event = payload.get("event") or {}
     if payload.get("type") != "event_callback" or event.get("type") != "message":
         return None
-    if event.get("subtype") or event.get("bot_id") or not (event.get("text") or "").strip():
+    text = (event.get("text") or "").strip()
+    bots = slack_bot_ids(payload)
+    if bots:
+        own = payload.get("api_app_id")
+        if (own and own in bots) or not (bots & set(accept_bots)):
+            return None
+        if event.get("subtype") not in (None, "bot_message"):
+            return None
+    elif event.get("subtype"):
+        return None
+    if not text:
         return None
     ts = event["ts"]                     # e.g. "1797012345.678900": Slack's id and time for the message
-    text = event["text"].strip()[:500]
     return {"signal_id": "SIG-SL-" + ts.replace(".", "-"),
             "source": "slack",
             "service": guess_service(text),
             "timestamp": datetime.fromtimestamp(float(ts), tz=timezone.utc).isoformat(timespec="seconds"),
-            "content": text}
+            "content": text[:500]}
 
 
 def _plain_text(value) -> str:
@@ -109,8 +129,10 @@ def jira_issue_signal(payload: dict) -> dict | None:
     when = datetime.fromtimestamp(created / 1000, tz=timezone.utc) if isinstance(created, (int, float)) \
         else datetime.now(timezone.utc)
     content = f"Ticket {issue['key']}: {summary}" + (f". {description}" if description else "")
+    labels = [str(label).lower() for label in fields.get("labels") or []]
+    labelled = next((label for label in labels if label in KNOWN_SERVICES), None)   # set by CartNow's Help form
     return {"signal_id": "SIG-JR-" + issue["key"],
             "source": "jira",
-            "service": guess_service(f"{summary} {description}"),
+            "service": labelled or guess_service(f"{summary} {description}"),
             "timestamp": when.isoformat(timespec="seconds"),
             "content": content[:500]}

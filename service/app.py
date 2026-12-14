@@ -25,8 +25,8 @@ from lab4.approval import ApprovalError
 from agents.pipeline import ThreadLinePipeline
 from service import notify
 from service.executor import RevertExecutor
-from service.sources import (github_push_signal, jira_issue_signal, slack_message_signal, verify_signature,
-                             verify_slack_signature)
+from service.sources import (github_push_signal, jira_issue_signal, slack_bot_ids, slack_message_signal,
+                             verify_signature, verify_slack_signature)
 from service.storage import Database, DbApprovalQueue, DbThreadStore
 
 app = FastAPI(title="ThreadLine", description="Shared incident context for responders and agents.")
@@ -38,6 +38,8 @@ QUEUE = DbApprovalQueue(DB)
 SYSTEM = ThreadLinePipeline(store=STORE, queue=QUEUE)   # all five agents
 LOCK = threading.Lock()   # one signal at a time, so two requests never edit the store together
 EXECUTOR = RevertExecutor()                              # CARTNOW_GITHUB_TOKEN, or nothing is opened
+LAST_NOTICE: dict[str, tuple] = {}   # thread -> what #incidents was last told, so nothing is posted twice
+SLACK_BOTS_SEEN: dict[str, str] = {}  # ids of bots whose posts were ignored (shown on /health for set up)
 
 
 class Signal(BaseModel):
@@ -59,7 +61,8 @@ class Decision(BaseModel):
 @app.get("/health")
 def health():
     narrator_mode = "gemini" if os.getenv("GEMINI_API_KEY") else "rules"
-    return {"status": "ok", "narrator": narrator_mode, "threads": len(STORE.threads)}
+    return {"status": "ok", "narrator": narrator_mode, "threads": len(STORE.threads),
+            "slack_bots_ignored": SLACK_BOTS_SEEN}
 
 
 def now() -> str:
@@ -85,7 +88,13 @@ def process(signal: dict) -> dict:
                         "received_at": received, "started_at": started, "finished_at": now(),
                         "status": result["status"], "withdrawn": withdrawn,
                         "result": result, "trace": output["trace"]})
-    message = notify.run_message(result) if (result["correlation"] or {}).get("state_changed") else None
+        message = None
+        if correlation and correlation.get("state_changed"):
+            thread = next((t for t in STORE.threads if t["thread_id"] == correlation["thread_id"]), None)
+            key = notify.notice_key(result, thread)
+            if key and LAST_NOTICE.get(correlation["thread_id"]) != key:
+                LAST_NOTICE[correlation["thread_id"]] = key
+                message = notify.run_message(result, thread)
     if message:
         notify.post(message)                 # outside the lock: Slack must never hold up the next signal
     return result
@@ -187,9 +196,15 @@ async def ingest_slack(request: Request, background: BackgroundTasks):
     payload = json.loads(body)
     if payload.get("type") == "url_verification":
         return {"challenge": payload.get("challenge")}       # Slack's one time check of this address
-    signal = slack_message_signal(payload)
+    accept = {i.strip() for i in os.getenv("SLACK_ACCEPT_BOTS", "").split(",") if i.strip()}
+    signal = slack_message_signal(payload, accept)
     if signal is None:
-        return {"ok": True, "ignored": "not a new message from a person"}
+        bots = slack_bot_ids(payload)
+        if bots and payload.get("api_app_id") not in bots and len(SLACK_BOTS_SEEN) < 10:
+            name = ((payload.get("event") or {}).get("bot_profile") or {}).get("name") \
+                or (payload.get("event") or {}).get("username") or "unknown"
+            SLACK_BOTS_SEEN[", ".join(sorted(bots))] = name   # helps find the ids for SLACK_ACCEPT_BOTS
+        return {"ok": True, "ignored": "not a new message from a person or an accepted app"}
     background.add_task(process, signal)
     return {"ok": True, "accepted": signal["signal_id"]}
 
