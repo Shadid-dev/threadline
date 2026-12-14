@@ -48,8 +48,9 @@
          cursor: pointer; display: grid; gap: 3px; }
   .row:hover { background: var(--surface); }
   .row[aria-current="true"] { background: var(--surface); border-color: var(--line); }
-  .row-top { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+  .row-top { display: flex; align-items: center; gap: 8px; font-size: 15px; white-space: nowrap; min-width: 0; }
   .row-top b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .row-top .svc { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .row-top time { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .row-text { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row-src { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
@@ -59,6 +60,7 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
   .dot.deleted { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
   .dot.awaiting_approval { background: var(--amber); } .dot.needs_human_review { background: var(--red); }
+  .dot.reviewed { background: var(--green); }
   .dot.approved, .dot.rollback_in_progress { background: var(--green); } .dot.context_only, .dot.rejected { background: var(--line); }
 
   main { min-width: 0; padding: 0 28px 80px; }
@@ -255,13 +257,13 @@ const PRESETS = [
   {label: "Unknown service", source: "support", service: "", content: "A customer says the payment page is blank"},
 ];
 const STATUS = {   // what each state means for the person looking at the screen
-  awaiting_approval: "Waiting for your decision", needs_human_review: "Needs your review", context_only: "Watching",
+  awaiting_approval: "Waiting for your decision", needs_human_review: "Needs your review", context_only: "Watching", reviewed: "Reviewed",
   approved: "Approved", rejected: "Rejected", duplicate_ignored: "Duplicate ignored", no_run_recorded: "No agent run yet",
   rollback_in_progress: "Rollback in progress",
 };
 const REASONS = {  // review_reason values, Table 11 of the v2.0 report
-  missing_service: ["This signal has no service.", "Find out which service it belongs to before anyone acts."],
-  injection_flagged: ["A signal here tries to give orders to the agents.", "It is kept as evidence only. Decide the next step yourself; nothing was drafted."],
+  missing_service: ["ThreadLine can't tell which service this is about.", "The signal names no service ThreadLine knows, so the agents stopped before drafting anything: a step drafted for the wrong system could do harm. Choose the service under Next step and the agents continue."],
+  injection_flagged: ["A signal here tries to give orders to the agents.", "It is kept as evidence only and nothing was drafted. Look at the flagged signal, then record your review under Next step, or delete the incident."],
   summary_rejected: ["The Grounding Validator rejected the summary twice.", "Check the raw evidence below; no unchecked summary is shown."],
   tool_denied: ["A guardrail blocked an agent's tool call.", "Report it to the team. Nothing was stored."],
 };
@@ -289,7 +291,9 @@ function esc(value) {   // every outside text goes through here: it is shown, ne
 }
 const clock = iso => new Date(iso).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
 const day = iso => new Date(iso).toLocaleDateString([], {month: "short", day: "numeric"});
-const title = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : "Unassigned";
+const title = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+const serviceName = s => s ? title(s) : "No service";
+const reviewLabel = r => r.review_reason === "missing_service" ? "Needs a service" : "Needs your review";
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -308,6 +312,7 @@ async function refresh() {
   $("live").className = "live busy";
   try {
     const [health, rows] = await Promise.all([api("/health"), api("/overview")]);
+    if (!state.services) state.services = (await api("/services")).services;
     $("live").className = "live";
     $("live-text").textContent = `Live, Narrator uses ${health.narrator === "gemini" ? "Gemini" : "rules"}`;
     const chosen = rows.find(r => r.thread_id === state.selected);
@@ -315,7 +320,7 @@ async function refresh() {
     else if (chosen.deleted && state.tab === "open" && !state.counts) state.tab = "deleted";   // a link to a deleted incident
     if (state.counts) rows.filter(r => !r.deleted).forEach(r => {   // tell the person when something arrives, whichever incident is open
       const before = state.counts[r.thread_id];
-      if (before === undefined) toast(`New incident ${r.thread_id} on ${title(r.service)}`);
+      if (before === undefined) toast(`New incident ${r.thread_id}${r.service ? " on " + title(r.service) : ", service not known yet"}`);
       else if (r.signals > before) toast(`${r.signals - before} new signal${r.signals - before > 1 ? "s" : ""} in ${r.thread_id}`);
     });
     state.counts = Object.fromEntries(rows.map(r => [r.thread_id, r.signals]));
@@ -358,7 +363,7 @@ function renderList() {
   $("tab-deleted").setAttribute("aria-pressed", String(state.tab === "deleted"));
   const rows = visibleRows();
   $("rows").innerHTML = rows.length ? rows.map(r => `<li><button class="row" aria-current="${r.thread_id === state.selected}" onclick="pick('${esc(r.thread_id)}')">
-      <span class="row-top"><i class="dot ${esc(r.status)}"></i><b>${esc(r.thread_id)}</b> ${esc(title(r.service))}<time>${esc(when(r.last_activity))}</time></span>
+      <span class="row-top"><i class="dot ${esc(r.status)}"></i><b>${esc(r.thread_id)}</b> <span class="svc">${esc(serviceName(r.service))}</span><time>${esc(when(r.last_activity))}</time></span>
       <span class="row-text">${esc(r.headline)}</span>
       <span class="row-src">${(r.sources || []).map(src => `<span style="--src:${SOURCE_COLOR[src] || "var(--muted)"}" title="${esc(SOURCE_NAME[src] || src)}">${icon(src)}</span>`).join("")}
         ${r.signals} signal${r.signals === 1 ? "" : "s"}</span></button></li>`).join("")
@@ -394,7 +399,7 @@ async function showThread(id) {
   const run = runs[runs.length - 1];
   const runKey = run ? run.signal_id + run.received_at : "";
   const play = runKey !== state.lastRun; state.lastRun = runKey;
-  const keep = {by: $("by")?.value || "", reason: $("reason")?.value || ""};
+  const keep = {by: $("by")?.value || "", reason: $("reason")?.value || "", svc: $("svc")?.value || ""};
   const nodes = buildNodes(run, data.approvals);
   if (!state.open) state.open = (nodes.find(n => n.state === "warn" || n.state === "blocked") || nodes[4]).key;
   const flagged = flaggedIds(run);
@@ -402,8 +407,10 @@ async function showThread(id) {
   $("main").innerHTML = hero(data, signals, run, flagged) + askPanel(data) + deletedNotice(data) + notice(run)
     + mapPanel(data, signals, play) + pipeline(nodes, play) +
     `<div class="columns"><section class="tile"><h2>Evidence</h2><p class="sub">Exact words from each source, oldest first. Never edited.</p>
-      ${evidence(signals, run, fresh, flagged)}</section>${decision(data.approvals, data.thread.status === "deleted")}</div>`;
-  if ($("by")) { $("by").value = keep.by; $("reason").value = keep.reason; }
+      ${evidence(signals, run, fresh, flagged)}</section>${decision(data, run)}</div>`;
+  if ($("by")) $("by").value = keep.by;
+  if ($("reason")) $("reason").value = keep.reason;
+  if ($("svc") && keep.svc) $("svc").value = keep.svc;
   if ($("ask-by")) { $("ask-by").value = askKeep.by; $("ask-reason").value = askKeep.reason; }
   $("copy").disabled = false;
   layoutMap();
@@ -452,7 +459,9 @@ function mapPanel(data, signals, play) {
   state.mapItems = items; state.mapWires = wiresFor(data, items);
   const lanes = LANE_ORDER.filter(src => items.some(i => i.source === src))
     .concat([...new Set(items.map(i => i.source))].filter(src => !LANE_ORDER.includes(src)));
-  const times = items.map(i => new Date(i.timestamp).getTime()), t0 = Math.min(...times), t1 = Math.max(...times);
+  const times = items.map(i => new Date(i.timestamp).getTime()), MIN_SPAN = 10 * 60000;
+  let t0 = Math.min(...times), t1 = Math.max(...times);
+  if (t1 - t0 < MIN_SPAN) { const mid = (t0 + t1) / 2; t0 = mid - MIN_SPAN / 2; t1 = mid + MIN_SPAN / 2; }   // seconds apart stay close
   const frac = t => t1 === t0 ? 0.5 : (new Date(t).getTime() - t0) / (t1 - t0);
   const dot = i => {
     const label = `${SOURCE_NAME[i.source] || i.source} ${i.fix ? "pull request" : SOURCE_KIND[i.source] || "signal"}, ${clock(i.timestamp)}: ${i.content}`;
@@ -472,7 +481,8 @@ function mapPanel(data, signals, play) {
     <div class="legend">${wireKinds.has("guess") ? `<span class="dash" style="--c:var(--indigo)">Change Attributor's hypothesis</span>` : ""}
       ${wireKinds.has("ref") ? `<span style="--c:var(--muted)">One signal names the other</span>` : ""}
       ${wireKinds.has("fix") ? `<span style="--c:var(--green)">The fix</span>` : ""}
-      <span class="note">All dots are in ${esc(data.thread.thread_id)}: same service, each within 30 minutes of the one before</span></div>
+      <span class="note">The Correlator put all of these in ${esc(data.thread.thread_id)}: a signal joins when it has the same service within
+        30 minutes, or when it names a ticket or signal already here.</span></div>
     <div class="picked" id="picked">${pickedHtml(items.find(i => i.signal_id === state.picked) || items[items.length - 1])}</div></section>`;
 }
 
@@ -578,18 +588,23 @@ function hero(data, signals, run, flagged) {
   const r = run ? run.result : {}, status = r.status || "no_run_recorded";
   const pending = data.approvals.find(p => p.status === "pending");
   const decided = data.approvals.find(p => p.proposal_id === r.approval_id && p.status !== "pending");
-  const shown = decided ? decided.status : status;
+  const review = status === "needs_human_review" ? reviewedAfter(data, run) : null;
+  const shown = decided ? decided.status : review ? "reviewed" : status;
+  const label = review ? `Reviewed by ${review.by}` : shown === "needs_human_review" ? reviewLabel(r) : STATUS[shown] || shown;
   const since = signals.length ? `${signals.length} signal${signals.length > 1 ? "s" : ""} since ${clock(signals[0].timestamp)} on ${day(signals[0].timestamp)}.` : "";
   const next = pending ? " A next step is waiting for your decision." : decided ? ` ${title(decided.status)} by ${decided.decided_by}. ${outcome(decided)}`
              : status === "context_only" ? " The latest signal is a code change, so nobody is asked anything."
-             : status === "rollback_in_progress" ? ` Revert pull request #${r.rollback_pr.number} is already open, so nobody is asked again.` : "";
+             : status === "rollback_in_progress" ? ` Revert pull request #${r.rollback_pr.number} is already open, so nobody is asked again.`
+             : review ? ` Reviewed by ${review.by}${review.reason ? ": " + review.reason : ""}.`
+             : status === "needs_human_review" ? (r.review_reason === "missing_service" ? " Choose its service under Next step and the agents continue."
+                                                 : " A person needs to look at it; nothing was drafted.") : "";
   const g = r.guardrails || {};
   const gone = data.thread.status === "deleted";
-  return `<section class="hero"><div class="hero-top"><span class="status"><i class="dot ${gone ? "deleted" : esc(shown)}"></i>${gone ? "Deleted" : esc(STATUS[shown] || shown)}</span>
+  return `<section class="hero"><div class="hero-top"><span class="status"><i class="dot ${gone ? "deleted" : esc(shown)}"></i>${gone ? "Deleted" : esc(label)}</span>
       <span class="tid">${esc(data.thread.thread_id)}</span>
       ${gone ? `<button class="pill-button quiet" onclick="askFor('restore')">Restore</button>`
              : `<button class="pill-button quiet danger" onclick="askFor('delete')">Delete incident</button>`}</div>
-    <h1>${esc(title(data.thread.service))} incident</h1><p class="lede">${esc(since + (gone ? "" : next))}</p>
+    <h1>${data.thread.service ? `${esc(title(data.thread.service))} incident` : "Incident without a service"}</h1><p class="lede">${esc(since + (gone ? "" : next))}</p>
     <div class="meta">
       <span class="${flagged.size ? "bad" : "ok"}">${flagged.size ? `${flagged.size} injection attempt${flagged.size > 1 ? "s" : ""} flagged` : "No injection attempt"}</span>
       <span class="ok">${g.redactions || 0} secrets removed</span>
@@ -610,6 +625,8 @@ function outcomeHtml(p) {
 function notice(run) {
   const r = run ? run.result : {};
   const reason = REASONS[r.review_reason];
+  const review = reason && state.data ? reviewedAfter(state.data, run) : null;
+  if (review) return `<div class="notice calm" role="status"><strong>${esc(reason[0])}</strong>Reviewed by ${esc(review.by)}${review.reason ? `: ${esc(review.reason)}` : ""}. The signal stays here as evidence.</div>`;
   if (reason) return `<div class="notice" role="status"><strong>${esc(reason[0])}</strong>${esc(reason[1])}</div>`;
   if (r.status === "context_only") return `<div class="notice calm"><strong>Code changes are context.</strong>ThreadLine keeps them in the incident and asks nobody. The agents run when a failure or a report arrives.</div>`;
   if (r.status === "rollback_in_progress") {
@@ -619,8 +636,15 @@ function notice(run) {
   return "";
 }
 
+function reviewedAfter(data, run) {   // a person recorded a review after this run (POST /threads/{id}/review)
+  if (!run) return null;
+  const since = Math.floor(new Date(run.finished_at).getTime() / 1000) * 1000;
+  return (data.history || []).filter(h => h.event === "reviewed" && new Date(h.at).getTime() >= since).pop() || null;
+}
+
 function buildNodes(run, approvals) {
   const t = run ? run.trace : [], r = run ? run.result : {};
+  const review = state.data ? reviewedAfter(state.data, run) : null;
   const last = (sender, event) => t.filter(e => e.sender === sender && e.event === event).pop();
   const waiting = last("Manager", "context_only") ? "Waits for a failure"
                 : last("Manager", "rollback_in_progress") ? "Paused, revert PR open" : "Not reached";
@@ -630,16 +654,20 @@ function buildNodes(run, approvals) {
   const proposal = approvals.find(p => p.proposal_id === r.approval_id);
   return [
     {key: "correlator", name: "Correlator", state: corr ? "done" : "idle",
-     line: corr ? ({create: "Opened " + corr.thread_id, attach: "Joined " + corr.thread_id, duplicate: "Duplicate"}[corr.decision]) : "Not reached"},
+     line: !corr ? "Not reached" : corr.decision === "service_assigned" ? `Service set by ${corr.by}`
+         : corr.decision === "attach" && last("Manager", "named_incident") ? `Joined ${corr.thread_id}, same ticket`
+         : ({create: "Opened " + corr.thread_id, attach: "Joined " + corr.thread_id, duplicate: "Duplicate"}[corr.decision])},
     {key: "attributor", name: "Change Attributor", state: att ? (att.attributed_change_signal_id ? "done" : "idle") : "idle",
      line: att ? (att.attributed_change_signal_id ? `Suspects ${att.attributed_change_signal_id}` : "No recent change") : waiting},
     {key: "narrator", name: "Narrator", state: narr ? "done" : "idle", line: narr ? (narr.payload.mode === "gemini" ? "Summary by Gemini" : "Summary by rules") : waiting},
     {key: "validator", name: "Grounding Validator", state: !verdict ? "idle" : !verdict.payload.approved ? "blocked" : verdicts.length > 1 ? "warn" : "done",
      line: !verdict ? waiting : !verdict.payload.approved ? "Rejected" : verdicts.length > 1 ? "Approved on retry" : "Every quote checked"},
     {key: "drafter", name: "Action Drafter", state: draft ? "done" : skip ? "blocked" : "idle",
-     line: draft ? `Drafted: ${(draft.payload.draft.actions[0] || {}).kind || "no action"}` : skip ? (skip.payload.signals.length ? "Held back by G2" : "Service unknown") : waiting},
-    {key: "you", name: "You", state: r.rollback_pr ? "done" : !proposal ? "idle" : proposal.status === "pending" ? "warn" : "done",
-     line: r.rollback_pr ? `Revert PR #${r.rollback_pr.number} already open` : !proposal ? "Nothing to decide" : proposal.status === "pending" ? "Your decision"
+     line: draft ? `Drafted: ${(draft.payload.draft.actions[0] || {}).kind || "no action"}` : skip ? (skip.payload.signals.length ? "Held back by G2" : "Waits for a service") : waiting},
+    {key: "you", name: "You", state: r.rollback_pr || review ? "done" : r.status === "needs_human_review" || (proposal && proposal.status === "pending") ? "warn" : proposal ? "done" : "idle",
+     line: r.rollback_pr ? `Revert PR #${r.rollback_pr.number} already open` : review ? `Reviewed by ${review.by}`
+         : r.status === "needs_human_review" ? (r.review_reason === "missing_service" ? "Choose the service" : "Your review")
+         : !proposal ? "Nothing to decide" : proposal.status === "pending" ? "Your decision"
          : proposal.execution && proposal.execution.status === "pr_opened" ? `Revert PR #${proposal.execution.number} opened`
          : `${title(proposal.status)} by ${proposal.decided_by || "ThreadLine"}`},
   ].map((n, i) => ({...n, i, run}));
@@ -669,7 +697,13 @@ function drawer(node) {
   const r = run.result, events = run.trace.filter(e => e.sender === node.name || (node.key === "you" && e.sender === "Manager"));
   let body = "";
   if (node.key === "correlator" && r.correlation) {
-    body = `<p>Decision: <b>${esc(r.correlation.decision)}</b> for ${esc(r.correlation.thread_id)}. Rule: same service, within 30 minutes of the thread's last signal.</p>`;
+    const named = run.trace.find(e => e.event === "named_incident"), c = r.correlation;
+    body = c.decision === "service_assigned"
+      ? `<p>${esc(c.by)} set the service of ${esc(c.thread_id)}. The agents then continued from the Change Attributor; no signal was changed.</p>`
+      : `<p>Decision: <b>${esc(c.decision)}</b> for ${esc(c.thread_id)}.</p>
+         <p class="fine">Rules: a signal joins an open incident with the same service whose last signal is within 30 minutes of it, before or after
+         (webhooks can arrive out of order). A signal that names a ticket or a signal already in an open incident joins that incident first,
+         even when no service is known.${named ? ` Here it names ${esc(named.payload.linked_signal)}.` : ""}</p>`;
   } else if (node.key === "attributor" && r.attribution) {
     const a = r.attribution;
     body = a.attributed_change_signal_id ? `<p>Suspected change: <b>${esc(a.attributed_change_signal_id)}</b>, ${esc(a.confidence)} confidence. This is a hypothesis for a person to confirm.</p><p class="fine">${esc(a.reason)}</p>`
@@ -688,7 +722,11 @@ function drawer(node) {
     const skip = run.trace.find(e => e.event === "skip_action_drafter");
     body = skip.payload.signals.length
       ? `<p>Not run, on purpose. A signal in this thread tries to give orders to the agents (flagged by G2), so ThreadLine drafts nothing and leaves the decision to a person.</p>`
-      : `<p>Not run, on purpose. Without a service, any drafted action could point at the wrong system.</p>`;
+      : `<p>Not run yet, on purpose. Without a service, any drafted action could point at the wrong system. Choose the service under Next step and the agents continue from here.</p>`;
+  } else if (node.key === "you" && r.status === "needs_human_review") {
+    body = r.review_reason === "missing_service"
+      ? `<p>The agents need one answer from you: which service is this about? Choose it under Next step.</p>`
+      : `<p>Nothing was drafted, so there is nothing to approve. Look at the evidence and record your review under Next step, or delete the incident.</p>`;
   } else if (node.key === "you") {
     const p = node.run && (state.data.approvals || []).find(x => x.proposal_id === node.run.result.approval_id);
     body = `<p>A person decides. The only thing ThreadLine can do after an approval is open a revert pull request for a
@@ -708,8 +746,11 @@ function evidence(signals, run, fresh, flagged) {
     <blockquote>“${esc(s.content)}”</blockquote><span class="who">${esc(s.signal_id)}</span></li>`).join("")}</ol>`;
 }
 
-function decision(approvals, gone) {
+function decision(data, run) {
+  const approvals = data.approvals, gone = data.thread.status === "deleted", r = run ? run.result : {};
   const pending = gone ? null : approvals.find(p => p.status === "pending");
+  const needs = !gone && !pending && r.status === "needs_human_review";
+  const review = needs ? reviewedAfter(data, run) : null;
   const flash = state.flash && state.flash.thread === state.selected ? state.flash : null;
   let html = `<aside class="tile decision"><h2>Next step</h2>`;
   if (pending) {
@@ -722,13 +763,57 @@ function decision(approvals, gone) {
         <button class="pill-button dark" onclick="decide('${esc(pending.proposal_id)}', 'reject')">Reject</button></div>
       <p class="fine">${a.rollback ? `Approving opens a revert pull request in ${esc(a.rollback.repository)} for ${esc(a.rollback.change_signal_id)}
         (runbook ${esc(a.rollback.runbook_id)}). A person still merges it on GitHub.` : "Approving records your consent. Nothing runs automatically."}</p>`;
+  } else if (needs && r.review_reason === "missing_service") {
+    html += `<p class="proposal">Which service is this about?</p>
+      <p class="fine">The signals name no service ThreadLine knows. Your answer lets the Change Attributor, Narrator, Grounding Validator
+        and Action Drafter continue. Nothing is drafted until then.</p>
+      <select class="field" id="svc" aria-label="Service">${(state.services || []).map(v => `<option value="${esc(v)}">${esc(title(v))}</option>`).join("")}</select>
+      <input class="field" id="by" placeholder="Your name" aria-label="Your name">
+      <div class="actions"><button class="pill-button" id="act-go" onclick="setService()">Set service and continue</button></div>`;
+  } else if (needs && !review) {
+    html += `<p class="proposal">Look at the evidence, then record your review.</p>
+      <p class="fine">Nothing was drafted, so there is nothing to approve. Your name and note go into this incident's history.
+        If it is not a real incident, delete it instead.</p>
+      <input class="field" id="by" placeholder="Your name" aria-label="Your name">
+      <input class="field" id="reason" placeholder="What you found or decided" aria-label="Note">
+      <div class="actions"><button class="pill-button" id="act-go" onclick="markReviewed()">Mark as reviewed</button></div>`;
+  } else if (review) {
+    html += `<p class="fine">Reviewed by ${esc(review.by)} on ${esc(day(review.at))} at ${esc(clock(review.at))}${review.reason ? `: ${esc(review.reason)}` : ""}.
+      Nothing is waiting for a decision.</p>`;
   } else html += `<p class="fine">${gone ? "This incident is deleted. Restore it to decide anything." : "Nothing is waiting for a decision on this incident."}</p>`;
   if (flash) html += `<div class="flash ${flash.ok ? "ok" : "no"}" role="status"><svg width="34" height="34" viewBox="0 0 34 34" fill="none" stroke-width="3">
       <circle cx="17" cy="17" r="15"/><path d="${flash.ok ? "M10 17.5l5 5 9-10" : "M12 12l10 10M22 12l-10 10"}" stroke-linecap="round"/></svg><span>${esc(flash.text)}${flash.url ? ` <a href="${esc(flash.url)}" target="_blank" rel="noopener">Open it on GitHub</a>` : ""}</span></div>`;
-  if (approvals.length) html += `<ul class="history">${approvals.slice().reverse().map(p => `<li><b>${esc(p.proposal_id)}</b>
+  const WORDS = {service_assigned: "Service set", reviewed: "Reviewed", deleted: "Deleted", restored: "Restored"};
+  const items = [...approvals.map(p => ({at: p.decided_at || p.submitted_at, html: `<li><b>${esc(p.proposal_id)}</b>
       <span>${esc(title(p.status))}${p.decided_by ? ` by ${esc(p.decided_by)}: ${esc(p.reason)}` : p.superseded_reason ? `: ${esc(p.superseded_reason)}` : ""}
-      ${p.execution && p.execution.status !== "not_applicable" ? `<br>${outcomeHtml(p)}` : ""}</span></li>`).join("")}</ul>`;
+      ${p.execution && p.execution.status !== "not_applicable" ? `<br>${outcomeHtml(p)}` : ""}</span></li>`})),
+    ...(data.history || []).map(h => ({at: h.at, html: `<li><b>${esc(clock(h.at))}</b>
+      <span>${h.event === "service_assigned" ? `Service set to ${esc(title(h.reason.replace("service set to ", "")))} by ${esc(h.by)}`
+             : `${esc(WORDS[h.event] || h.event)} by ${esc(h.by)}${h.reason ? `: ${esc(h.reason)}` : ""}`}</span></li>`}))]
+    .sort((a, b) => new Date(b.at) - new Date(a.at));
+  if (items.length) html += `<ul class="history">${items.map(i => i.html).join("")}</ul>`;
   return html + `</aside>`;
+}
+
+async function threadAction(path, body, done) {   // service choice and review: one click, one request
+  const button = $("act-go"); if (!button || button.disabled) return;
+  button.disabled = true;
+  try {
+    const result = await api(`/threads/${encodeURIComponent(state.selected)}/${path}`, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    state.flash = {thread: state.selected, ok: true, text: done(result)};
+  } catch (error) {
+    state.flash = {thread: state.selected, ok: false, text: error.message === "a name is required" ? "Type your name first." : error.message};
+  }
+  state.lastDetail = ""; refresh();
+}
+function setService() {
+  const service = $("svc").value;
+  threadAction("service", {service, by: $("by").value}, r => `Service set to ${title(service)}. The agents continued: ${
+    r.status === "awaiting_approval" ? "a next step is waiting for your decision." : (STATUS[r.status] || r.status).toLowerCase() + "."}`);
+}
+function markReviewed() {
+  threadAction("review", {by: $("by").value, reason: $("reason").value}, r => `Review recorded by ${r.entry.by}.`);
 }
 
 async function decide(id, choice) {
@@ -779,7 +864,9 @@ function reportText() {   // the consolidated incident report (v2.0 report, Sect
   const pending = d.approvals.find(p => p.status === "pending"), a = r.attribution || {}, g = r.guardrails || {};
   const decided = d.approvals.find(p => p.proposal_id === r.approval_id && p.status !== "pending");
   const flagged = flaggedIds(runs[runs.length - 1]);
-  const shown = decided ? `${title(decided.status)} by ${decided.decided_by}` : STATUS[r.status] || "no run";
+  const review = r.status === "needs_human_review" ? reviewedAfter(d, runs[runs.length - 1]) : null;
+  const shown = decided ? `${title(decided.status)} by ${decided.decided_by}` : review ? `Reviewed by ${review.by}`
+              : r.status === "needs_human_review" ? reviewLabel(r) : STATUS[r.status] || "no run";
   return [`INCIDENT ${d.thread.thread_id} | service: ${d.thread.service || "unknown"} | ${shown}`, "", "TIMELINE (exact quotes)",
     ...Object.values(d.thread.signals).sort((x, y) => new Date(x.timestamp) - new Date(y.timestamp))
       .map(s => `  ${clock(s.timestamp)}  ${s.source}  "${s.content}"  [${s.signal_id}]${(d.links || {})[s.signal_id] ? "  " + d.links[s.signal_id] : ""}`), "",

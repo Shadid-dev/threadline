@@ -119,6 +119,8 @@ class SlackSourceTests(unittest.TestCase):
         self.assertIsNotNone(slack_message_signal(cartnow, {"B-CN"}))         # the bot id works as well
         ours = {**cartnow, "api_app_id": "A-CARTNOW"}                          # ThreadLine's own app id
         self.assertIsNone(slack_message_signal(ours, {"A-CARTNOW"}))         # never, even if listed by mistake
+        notice = {**cartnow, "event": {**cartnow["event"], "text": "THR-012, checkout incident: 2 signals from Jira and Slack."}}
+        self.assertIsNone(slack_message_signal(notice, {"A-CARTNOW"}))       # ThreadLine's own words never loop back
 
     def test_signature_must_match_and_be_recent(self):
         body = json.dumps(MESSAGE).encode()
