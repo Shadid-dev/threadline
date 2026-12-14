@@ -35,7 +35,7 @@ from service.sources import (KNOWN_SERVICES, fallback_link, github_push_link, gi
                              slack_bot_ids, slack_message_link, slack_message_signal, verify_signature,
                              verify_slack_signature)
 from service.storage import Database, DbApprovalQueue, DbThreadStore
-from service import mcp_server
+from service import a2a, mcp_server
 
 MCP_APP = mcp_server.http_app()      # /mcp: the same incidents for AI clients such as Claude (read only)
 
@@ -386,3 +386,17 @@ def dashboard():
 
 
 mcp_server.attach(overview, thread_detail, pending_approvals)   # the MCP tools read through these
+
+
+@app.get("/.well-known/agent-card.json", include_in_schema=False)
+def agent_card():
+    """A2A discovery: what ThreadLine is and what it can answer."""
+    return a2a.agent_card()
+
+
+@app.post("/a2a")
+async def a2a_message(request: Request):
+    """A2A: another agent asks a question (JSON-RPC message/send); ThreadLine answers, read only."""
+    return a2a.handle(await request.json(), {"get_incident": mcp_server.get_incident,
+                                             "pending_decisions": mcp_server.pending_decisions})
+
