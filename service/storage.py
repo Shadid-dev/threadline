@@ -78,17 +78,47 @@ class Database:
         return [json.loads(r[0]) for r in rows]
 
 
+WINDOW_SECONDS = 1800       # the Correlator's 30-minute window
+
+
 class DbThreadStore(ThreadStore):
-    """lab4 ThreadStore that loads its threads at start and saves after every change."""
+    """lab4 ThreadStore that loads its threads at start and saves after every change.
+
+    Two changes to lab4's candidate rule, both found in live tests on Dec 13:
+      * Webhooks arrive out of order. A Jira ticket created one second before its Slack post
+        can arrive one second after it, so a signal may also be up to 30 minutes OLDER than
+        the incident's last signal (lab4 accepted only newer ones and opened a second incident).
+      * An incident that the signal names (a ticket key such as KAN-7, or a signal id such as
+        an error reference) comes first, even when no service is known. The pipeline sets
+        `reference` for the signal it is correlating (agents/pipeline.py).
+    """
 
     def __init__(self, db: Database):
         super().__init__(threads=db.get("threads", []))
         self.db = db
+        self.reference: str | None = None
+
+    def candidates(self, service, timestamp):
+        now = datetime.fromisoformat(timestamp)
+        near = lambda t: abs((now - datetime.fromisoformat(t["last_activity"])).total_seconds()) <= WINDOW_SECONDS
+        open_threads = self.list_open_threads()
+        found = sorted((t for t in open_threads if service is not None and t["service"] == service and near(t)),
+                       key=lambda t: (datetime.fromisoformat(t["last_activity"]), t["thread_id"]), reverse=True)
+        named = next((t for t in open_threads if t["thread_id"] == self.reference and near(t)), None)
+        if named:
+            found = [named] + [t for t in found if t["thread_id"] != named["thread_id"]]
+        return found
 
     def commit(self, signal, thread_id=None):
         thread, changed = super().commit(signal, thread_id)   # all lab4 checks run here
         if changed:
+            stored = next(t for t in self.threads if t["thread_id"] == thread["thread_id"])
+            # last activity is the newest signal, even when an older one arrives late
+            stored["last_activity"] = max((s["timestamp"] for s in stored["signals"].values()), key=datetime.fromisoformat)
+            if stored["service"] is None and signal["service"] is not None:
+                stored["service"] = signal["service"]     # a joining signal tells us the service
             self.db.put("threads", self.threads)
+            thread = copy.deepcopy(stored)
         return thread, changed
 
     def set_status(self, thread_id: str, status: str, by: str, reason: str) -> dict:
@@ -101,12 +131,24 @@ class DbThreadStore(ThreadStore):
             raise KeyError(thread_id)
         thread["status"] = status
         self.db.put("threads", self.threads)
-        history = self.db.get("thread_history", {})
-        history.setdefault(thread_id, []).append(
-            {"event": "deleted" if status == "deleted" else "restored", "by": by, "reason": reason,
-             "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-        self.db.put("thread_history", history)
+        self.record(thread_id, "deleted" if status == "deleted" else "restored", by, reason)
         return copy.deepcopy(thread)
+
+    def assign_service(self, thread_id: str, service: str, by: str) -> dict:
+        """A person names the service of an incident the agents could not place (missing_service)."""
+        thread = next(t for t in self.threads if t["thread_id"] == thread_id)
+        thread["service"] = service
+        self.db.put("threads", self.threads)
+        self.record(thread_id, "service_assigned", by, f"service set to {service}")
+        return copy.deepcopy(thread)
+
+    def record(self, thread_id: str, event: str, by: str, reason: str) -> dict:
+        """Append to the incident's history (who did what, when, why). Entries are never edited."""
+        entry = {"event": event, "by": by, "reason": reason, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        history = self.db.get("thread_history", {})
+        history.setdefault(thread_id, []).append(entry)
+        self.db.put("thread_history", history)
+        return entry
 
     def history(self, thread_id: str) -> list[dict]:
         return self.db.get("thread_history", {}).get(thread_id, [])

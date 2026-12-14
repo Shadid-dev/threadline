@@ -1,11 +1,13 @@
 """ThreadLine's integrated pipeline: all five agents on every new signal.
 
     signal -> G1-G3 guardrails -> Correlator -> thread
+              (an incident the signal names, e.g. ticket KAN-7, comes first; see named_incident)
            -> Change Attributor   (which code change most likely triggered it)
            -> revert PR already open for that change? record the signal, ask nobody again
            -> Narrator            (Gemini when available, rules otherwise)
            -> Grounding Validator (rejected? one retry with the rules summary)
            -> Action Drafter      (a draft; a rollback only with a trusted runbook)
+           no service known?  -> a person chooses it on the dashboard -> reassess() continues from here
            -> approval queue (H1)  -> a named person decides (H2), audit log (H3)
            -> approved rollback   -> the executor opens a revert pull request (a person merges it)
 
@@ -14,7 +16,10 @@ Lab 4 behaviour and tests stay unchanged; only the specialist agents are replace
 """
 from __future__ import annotations
 
+import copy
 import os
+import re
+from datetime import datetime
 
 from lab4.guardrails import ToolDenied, check_cause_words, check_injection, guard_signal
 from lab4.system import Orchestrator, validate_signal
@@ -26,6 +31,17 @@ from .narrator import adapter as narrator
 from .runbooks import rollback_runbook
 
 CHANGE_SOURCES = {"github"}     # sources that report code changes, not failures
+
+
+def ticket_key(signal_id: str) -> str | None:
+    """SIG-JR-KAN-7 -> KAN-7 (a Jira ticket is often named by its key alone)."""
+    return signal_id[len("SIG-JR-"):] if signal_id.startswith("SIG-JR-") else None
+
+
+def names(text: str, signal_id: str) -> bool:
+    """Does this text name that signal, by its id or (for a Jira ticket) by its key?"""
+    key = ticket_key(signal_id)
+    return signal_id in text or bool(key and re.search(rf"(?<![A-Z0-9-]){re.escape(key)}(?![0-9])", text))
 
 
 class ThreadLinePipeline(Orchestrator):
@@ -45,12 +61,22 @@ class ThreadLinePipeline(Orchestrator):
         result = {"correlation": None, "attribution": None, "summary": None, "validation": None,
                   "action": None, "status": "needs_human_review", "review_reason": None,
                   "executed_actions": [], "guardrails": guards}
+        # A signal that names a ticket or signal already in an open incident belongs with it,
+        # even when no service is known (the CartNow Help form posts the same ticket to Jira and Slack).
+        named = self.named_incident(signal)
+        if named:
+            self.emit("Manager", "named_incident", named)
+        if hasattr(self.store, "reference"):
+            self.store.reference = named and named["thread_id"]
         try:
             thread, decision = self.correlator.decide(signal, self.store, self.emit)
         except ToolDenied as exc:
             self.emit("Guardrails", "tool_denied", {"agent": "Correlator", "reason": str(exc)})
             result["review_reason"] = "tool_denied"
             return self.finish(result)
+        finally:
+            if hasattr(self.store, "reference"):
+                self.store.reference = None
         result["correlation"] = decision
         if decision["decision"] == "duplicate":
             result["status"] = "duplicate_ignored"
@@ -62,7 +88,45 @@ class ThreadLinePipeline(Orchestrator):
             result["status"] = "context_only"
             self.emit("Manager", "context_only", {"reason": "a code change is context; the agents run when a failure or report arrives"})
             return self.finish(result)
+        return self.analyse(thread, result, guards, decision)
 
+    def reassess(self, thread_id: str, by: str):
+        """A person named the service of an incident the agents could not place. The agents continue
+        from the Change Attributor; nothing earlier is repeated and no signal is changed."""
+        self.events = []
+        thread = copy.deepcopy(next(t for t in self.store.threads if t["thread_id"] == thread_id))
+        flagged_any = any(check_injection(s["content"]) for s in thread["signals"].values())
+        guards = {"injection_detected": flagged_any, "redactions": 0, "cause_words": []}
+        decision = {"decision": "service_assigned", "thread_id": thread_id, "requires_review": False,
+                    "state_changed": True, "by": by}
+        self.emit("Manager", "service_assigned", {"by": by, "service": thread["service"]})
+        result = {"correlation": decision, "attribution": None, "summary": None, "validation": None,
+                  "action": None, "status": "needs_human_review", "review_reason": None,
+                  "executed_actions": [], "guardrails": guards}
+        return self.analyse(thread, result, guards, decision)
+
+    def named_incident(self, signal: dict) -> dict | None:
+        """The open incident whose signals this one names, or which names this one."""
+        threads = getattr(self.store, "threads", [])
+        when = datetime.fromisoformat(signal["timestamp"])
+        near = lambda t: abs((when - datetime.fromisoformat(t["last_activity"])).total_seconds()) <= 1800
+        for thread in sorted((t for t in threads if t["status"] == "open" and near(t)),
+                             key=lambda t: datetime.fromisoformat(t["last_activity"]), reverse=True):
+            for other in thread["signals"].values():
+                if other["signal_id"] == signal["signal_id"]:
+                    continue
+                if names(signal["content"], other["signal_id"]) or names(other["content"], signal["signal_id"]):
+                    return {"thread_id": thread["thread_id"], "linked_signal": other["signal_id"],
+                            "reason": "one signal names the other (a ticket key or a signal id)"}
+        return None
+
+    def analyse(self, thread, result, guards, decision):
+        """Everything after the Correlator: the four specialist agents and the approval queue."""
+        # The agents read each signal under its incident's service when the signal named none
+        # (the Correlator joined it, or a person chose the service). Stored evidence is not changed.
+        thread = copy.deepcopy(thread)
+        for signal in thread["signals"].values():
+            signal["service"] = signal["service"] or thread["service"]
         # Change Attributor: which code change, if any, most likely triggered this thread.
         result["attribution"] = change_attributor.attribute(thread)
         self.emit("Change Attributor", "decision", result["attribution"])
@@ -104,7 +168,11 @@ class ThreadLinePipeline(Orchestrator):
         guards["cause_words"] = check_cause_words(claims_text)
 
         # No action for a thread where any signal tries to give orders (G2) or the service is unknown.
-        if flagged or decision["requires_review"]:
+        # The incident's service counts: a signal without one may join an incident that has one.
+        missing = thread["service"] is None
+        if decision.get("requires_review") and not missing:
+            self.emit("Manager", "service_from_incident", {"service": thread["service"]})
+        if flagged or missing:
             self.emit("Manager", "skip_action_drafter",
                       {"reason": "possible prompt injection" if flagged else "service missing", "signals": flagged})
             result["review_reason"] = "injection_flagged" if flagged else "missing_service"

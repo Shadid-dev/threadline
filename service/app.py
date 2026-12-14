@@ -5,7 +5,9 @@ Jira (/ingest/jira). An approved rollback is the only action ThreadLine carries 
 executor opens a revert pull request, and a person merges it on GitHub.
 Each signal keeps a link to where it came from (a commit, a ticket, a Slack message), and an
 incident can be deleted and restored by a named person: nothing is erased, so a thread number
-is never given to another incident.
+is never given to another incident. When the agents need a person (no service known, or a G2 flag),
+the person answers on the dashboard: they choose the service (the agents then continue) or record
+their review.
 
 Run locally from the repository root:
     python3 -m uvicorn service.app:app --reload
@@ -28,7 +30,7 @@ from lab4.approval import ApprovalError
 from agents.pipeline import ThreadLinePipeline
 from service import notify
 from service.executor import RevertExecutor
-from service.sources import (fallback_link, github_push_link, github_push_signal, jira_issue_link, jira_issue_signal,
+from service.sources import (KNOWN_SERVICES, fallback_link, github_push_link, github_push_signal, jira_issue_link, jira_issue_signal,
                              slack_bot_ids, slack_message_link, slack_message_signal, verify_signature,
                              verify_slack_signature)
 from service.storage import Database, DbApprovalQueue, DbThreadStore
@@ -59,6 +61,12 @@ class ThreadAction(BaseModel):
     """Who deletes or restores an incident, and why (kept in the thread's history)."""
     by: str
     reason: str = ""
+
+
+class ServiceChoice(BaseModel):
+    """A person names the service of an incident the agents could not place."""
+    service: str
+    by: str
 
 
 class Decision(BaseModel):
@@ -148,6 +156,71 @@ def links_for(thread: dict) -> dict:
     return {sid: url for sid, url in links.items() if url}
 
 
+def reviewed_after(thread_id: str, when: str) -> dict | None:
+    """The latest "reviewed" entry written after the given time, if any."""
+    later = [h for h in STORE.history(thread_id)
+             if h["event"] == "reviewed" and datetime.fromisoformat(h["at"]) >= datetime.fromisoformat(when).replace(microsecond=0)]
+    return later[-1] if later else None
+
+
+@app.get("/services")
+def services():
+    """The services ThreadLine knows, for the dashboard's "which service is this?" choice."""
+    return {"services": KNOWN_SERVICES}
+
+
+@app.post("/threads/{thread_id}/service")
+def assign_service(thread_id: str, choice: ServiceChoice):
+    """missing_service, answered: a named person chooses the service, then the agents continue
+    (Change Attributor, Narrator, Grounding Validator, Action Drafter) and a proposal can follow."""
+    by = choice.by.strip()
+    if not by:
+        raise HTTPException(status_code=409, detail="a name is required")
+    if choice.service not in KNOWN_SERVICES:
+        raise HTTPException(status_code=409, detail=f"unknown service; choose one of: {', '.join(KNOWN_SERVICES)}")
+    message = None
+    with LOCK:
+        thread = find_thread(thread_id)
+        if thread["status"] != "open":
+            raise HTTPException(status_code=409, detail=f"{thread_id} is deleted; restore it first")
+        if thread["service"]:
+            raise HTTPException(status_code=409, detail=f"{thread_id} already belongs to {thread['service']}")
+        started = now()
+        STORE.assign_service(thread_id, choice.service, by)
+        output = SYSTEM.reassess(thread_id, by)
+        result = output["result"]
+        latest = max(thread["signals"].values(), key=lambda s: datetime.fromisoformat(s["timestamp"]))
+        DB.add_run({"thread_id": thread_id, "signal_id": latest["signal_id"], "received_at": started,
+                    "started_at": started, "finished_at": now(), "status": result["status"], "withdrawn": [],
+                    "result": result, "trace": output["trace"]})
+        updated = find_thread(thread_id)
+        key = notify.notice_key(result, updated)
+        if key and LAST_NOTICE.get(thread_id) != key:
+            LAST_NOTICE[thread_id] = key
+            message = notify.run_message(result, updated)
+    if message:
+        notify.post(message)
+    return result
+
+
+@app.post("/threads/{thread_id}/review")
+def mark_reviewed(thread_id: str, action: ThreadAction):
+    """For an incident that needs a person but has nothing to approve (for example a G2 flag):
+    a named person records that they looked at it, and what they decided."""
+    by = action.by.strip()
+    if not by:
+        raise HTTPException(status_code=409, detail="a name is required")
+    with LOCK:
+        thread = find_thread(thread_id)
+        runs = [r for r in DB.runs(thread_id) if r["status"] != "duplicate_ignored"]
+        if not runs or runs[-1]["status"] != "needs_human_review":
+            raise HTTPException(status_code=409, detail=f"{thread_id} does not need a review")
+        if runs[-1]["result"].get("review_reason") == "missing_service":
+            raise HTTPException(status_code=409, detail="choose the service instead; the agents then continue")
+        entry = STORE.record(thread_id, "reviewed", by, action.reason.strip())
+    return {"thread": thread, "entry": entry, "history": STORE.history(thread_id)}
+
+
 @app.post("/threads/{thread_id}/delete")
 def delete_thread(thread_id: str, action: ThreadAction):
     """Move an incident to Deleted. A name is required; pending proposals are withdrawn."""
@@ -185,6 +258,8 @@ def overview():
                         if p["proposal_id"] == last.get("approval_id")), {})
         if status == "awaiting_approval" and decided.get("status") in {"approved", "rejected", "superseded"}:
             status = decided["status"]           # the person (or a newer proposal) already answered it
+        if status == "needs_human_review" and reviewed_after(thread["thread_id"], runs[-1]["finished_at"]):
+            status = "reviewed"                  # a person looked at it after the latest run
         signals = sorted(thread["signals"].values(), key=lambda s: datetime.fromisoformat(s["timestamp"]))
         reports = [s for s in signals if s["source"] != "github"] or signals
         deleted = thread["status"] == "deleted"

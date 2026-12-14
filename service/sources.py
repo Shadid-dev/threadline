@@ -72,6 +72,11 @@ def github_push_signal(payload: dict) -> dict | None:
             "content": f"Push to {repo} main by {who}: {title} ({short})"}
 
 
+# How ThreadLine's own notices in #incidents begin (service/notify.py). A second guard against a loop:
+# even if ThreadLine's own bot id were put in SLACK_ACCEPT_BOTS by mistake, these are never read back.
+OWN_NOTICE = re.compile(r"^(THR-\d+, |APR-\d+ was approved by )")
+
+
 def slack_bot_ids(payload: dict) -> set[str]:
     """Every id that names the app or bot behind a Slack post (empty for a person's message)."""
     event = payload.get("event") or {}
@@ -93,7 +98,7 @@ def slack_message_signal(payload: dict, accept_bots: set[str] | frozenset = froz
     bots = slack_bot_ids(payload)
     if bots:
         own = payload.get("api_app_id")
-        if (own and own in bots) or not (bots & set(accept_bots)):
+        if (own and own in bots) or not (bots & set(accept_bots)) or OWN_NOTICE.match(text):
             return None
         if event.get("subtype") not in (None, "bot_message"):
             return None
