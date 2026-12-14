@@ -62,7 +62,7 @@ def get_incident(thread_id: str) -> dict[str, Any]:
         "summary": [c["text"] for c in summary.get("claims", [])],
         "needs_a_person": latest.get("review_reason"),
         "waiting_for_decision": pending and {"proposal_id": pending["proposal_id"], "kind": pending["action"]["kind"],
-                                             "proposal": pending["action"]["proposal"]},
+                                             "proposal": step(pending)},
         "decisions": [{"proposal_id": p["proposal_id"], "status": p["status"], "by": p.get("decided_by"),
                        "reason": p.get("reason")} for p in data["approvals"] if p.get("decided_by")],
     }
@@ -72,8 +72,13 @@ def get_incident(thread_id: str) -> dict[str, Any]:
 def pending_decisions() -> list[dict[str, Any]]:
     """Every proposal waiting for a person, across all incidents. Decide them on the dashboard."""
     return [{"proposal_id": p["proposal_id"], "thread_id": p["thread_id"], "kind": p["action"]["kind"],
-             "proposal": p["action"]["proposal"], "rollback": p["action"].get("rollback")}
+             "proposal": step(p), "rollback": p["action"].get("rollback")}
             for p in _read["pending"]()]
+
+
+def step(proposal: dict) -> str:
+    """The proposed step in words. Proposals saved before Dec 11 have only a kind (e.g. inspect_evidence)."""
+    return proposal["action"].get("proposal") or proposal["action"]["kind"].replace("_", " ")
 
 
 def http_app():
