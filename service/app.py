@@ -48,6 +48,7 @@ async def lifespan(app):
 
 app = FastAPI(title="ThreadLine", description="Shared incident context for responders and agents.", lifespan=lifespan)
 app.mount("/mcp", MCP_APP)
+app.add_middleware(mcp_server.AnswerWithoutSlash)    # /mcp answers directly, no redirect to /mcp/
 
 # One database, store, approval queue and Supervisor for the whole service.
 DB = Database()                      # DATABASE_URL, or a local SQLite file by default

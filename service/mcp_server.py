@@ -88,3 +88,20 @@ def http_app():
     security = TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=origins)
     return mcp.streamable_http_app(streamable_http_path="/", stateless_http=True, json_response=True,
                                    transport_security=security)
+
+
+class AnswerWithoutSlash:
+    """Answer /mcp itself instead of redirecting to /mcp/.
+
+    FastAPI sends a request for /mcp to /mcp/ with HTTP 307. Claude's connector check does not
+    follow redirects, so it reported "Couldn't find an MCP server" (seen on Dec 13).
+    This changes the path before routing, so both addresses get the MCP answer directly.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"] == "/mcp":
+            scope = {**scope, "path": "/mcp/", "raw_path": b"/mcp/"}
+        await self.app(scope, receive, send)

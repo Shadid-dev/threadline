@@ -62,6 +62,8 @@ class McpServerTests(unittest.TestCase):
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         with TestClient(service.app, base_url="http://localhost:8000") as local:      # runs the lifespan
             self.assertEqual(local.post("/mcp/", json=INIT, headers=headers).status_code, 200)
+            direct = local.post("/mcp", json=INIT, headers=headers, follow_redirects=False)
+            self.assertEqual(direct.status_code, 200)                                # no 307 redirect
             evil = local.post("/mcp/", json=INIT, headers={**headers, "Host": "evil.example.com"})
             self.assertEqual(evil.status_code, 421)                                  # DNS rebinding protection
 
