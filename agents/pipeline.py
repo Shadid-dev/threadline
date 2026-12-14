@@ -31,6 +31,7 @@ from .narrator import adapter as narrator
 from .runbooks import rollback_runbook
 
 CHANGE_SOURCES = {"github"}     # sources that report code changes, not failures
+MERGE = re.compile(r"Merge pull request #(\d+) |\(#(\d+)\)")   # GitHub's merge and squash messages
 
 
 def ticket_key(signal_id: str) -> str | None:
@@ -68,6 +69,7 @@ class ThreadLinePipeline(Orchestrator):
             self.emit("Manager", "named_incident", named)
         if hasattr(self.store, "reference"):
             self.store.reference = named and named["thread_id"]
+            self.store.reference_any_time = bool(named and named.get("any_time"))
         try:
             thread, decision = self.correlator.decide(signal, self.store, self.emit)
         except ToolDenied as exc:
@@ -77,6 +79,7 @@ class ThreadLinePipeline(Orchestrator):
         finally:
             if hasattr(self.store, "reference"):
                 self.store.reference = None
+                self.store.reference_any_time = False
         result["correlation"] = decision
         if decision["decision"] == "duplicate":
             result["status"] = "duplicate_ignored"
@@ -108,6 +111,9 @@ class ThreadLinePipeline(Orchestrator):
     def named_incident(self, signal: dict) -> dict | None:
         """The open incident whose signals this one names, or which names this one."""
         threads = getattr(self.store, "threads", [])
+        merged = self.merged_revert(signal, threads)
+        if merged:
+            return merged
         when = datetime.fromisoformat(signal["timestamp"])
         near = lambda t: abs((when - datetime.fromisoformat(t["last_activity"])).total_seconds()) <= 1800
         for thread in sorted((t for t in threads if t["status"] == "open" and near(t)),
@@ -118,6 +124,22 @@ class ThreadLinePipeline(Orchestrator):
                 if names(signal["content"], other["signal_id"]) or names(other["content"], signal["signal_id"]):
                     return {"thread_id": thread["thread_id"], "linked_signal": other["signal_id"],
                             "reason": "one signal names the other (a ticket key or a signal id)"}
+        return None
+
+    def merged_revert(self, signal: dict, threads: list[dict]) -> dict | None:
+        """A push that merges a revert pull request ThreadLine opened belongs to that incident, however
+        long after the approval it comes: it is how ThreadLine learns the fix is in (service/guide.py)."""
+        match = MERGE.search(signal["content"]) if signal["source"] in CHANGE_SOURCES else None
+        load = getattr(self.queue, "_load", None)
+        if not match or load is None:
+            return None
+        number = int(match.group(1) or match.group(2))
+        open_ids = {t["thread_id"] for t in threads if t["status"] == "open"}
+        for p in load():
+            execution = p.get("execution") or {}
+            if execution.get("status") == "pr_opened" and execution.get("number") == number and p["thread_id"] in open_ids:
+                return {"thread_id": p["thread_id"], "linked_signal": None, "any_time": True,
+                        "reason": f"merges revert pull request #{number}, which ThreadLine opened for this incident"}
         return None
 
     def analyse(self, thread, result, guards, decision):
