@@ -62,6 +62,13 @@ class NameTests(unittest.TestCase):
         self.assertEqual(names["SIG-SL-1797012345-678900"]["name"], "Slack message 1")   # Slack has no number of its own
         self.assertEqual(names["SIG-SL-1797012399-000100"]["name"], "Slack message 2")
 
+    def test_times_and_dates_are_formatted_the_same_on_every_system(self):
+        # "%-I" and "%-d" fail on Windows, so ThreadLine builds these strings itself.
+        self.assertEqual(guide.clock("2026-12-14T00:31:00+00:00"), "7:31 PM")     # Toronto, UTC-5
+        self.assertEqual(guide.clock("2026-12-14T17:05:00+00:00"), "12:05 PM")
+        self.assertEqual(guide.clock("2026-12-14T05:09:00+00:00"), "12:09 AM")
+        self.assertEqual(guide.day("2026-12-04T15:00:00+00:00"), "Dec 4")
+
     def test_a_proposal_is_named_by_what_it_does(self):
         names = guide.signal_names(THREAD)
         rollback = {"action": {"kind": "mitigate", "rollback": {"change_signal_id": "SIG-GH-178a3a3"}}}

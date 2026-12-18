@@ -8,7 +8,7 @@ When software breaks, the evidence is scattered: a code push on GitHub, a crash 
 
 ## 1. Run it on your own computer (about 5 minutes, no accounts needed)
 
-**You need:** Python **3.11 or newer** (tested with 3.13; 3.10 cannot install the web framework version used). Check with `python3 --version`.
+**You need:** Python **3.11 or newer** (tested with 3.11 and 3.13; 3.10 cannot install the web framework version used). Check with `python3 --version`. **On Windows, type `python` wherever this page says `python3`.**
 
 Open a terminal **in the `threadline` folder** (the folder that contains this README) and run:
 
@@ -47,7 +47,7 @@ python3 -m unittest service.test_guide service.test_notify service.test_sources 
 python3 -m unittest discover -s lab4 -t .
 ```
 
-Expected: **`Ran 96 tests ... OK`**, then **`Ran 35 tests ... OK`**. No API key, network or account is used: GitHub, Slack and Gemini are replaced by fakes in the tests.
+Expected: **`Ran 97 tests ... OK`**, then **`Ran 35 tests ... OK`**. No API key, network or account is used: GitHub, Slack and Gemini are replaced by fakes in the tests.
 
 ### Optional: Gemini
 

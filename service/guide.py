@@ -26,6 +26,7 @@ QUIET_MINUTES = 30            # same as the Correlator's window: after it, no si
 ARCHIVE_HOURS = float(os.getenv("ARCHIVE_AFTER_HOURS", "24"))
 RELATED_DAYS = 30
 LOCAL_TIME = ZoneInfo(os.getenv("THREADLINE_TIMEZONE", "America/Toronto"))
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 CHANGE_SOURCES = {"github"}
 
 SOURCE_NAMES = {"github": "GitHub", "cartnow": "CartNow", "jira": "Jira", "slack": "Slack",
@@ -45,12 +46,14 @@ def parse(iso: str) -> datetime:
 
 
 def clock(iso: str) -> str:
-    """7:31 PM, in ThreadLine's time zone."""
-    return parse(iso).astimezone(LOCAL_TIME).strftime("%-I:%M %p")
+    """7:31 PM, in ThreadLine's time zone. Built by hand: "%-I" does not exist on Windows."""
+    t = parse(iso).astimezone(LOCAL_TIME)
+    return f"{t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
 
 
 def day(iso: str) -> str:
-    return parse(iso).astimezone(LOCAL_TIME).strftime("%b %-d")
+    t = parse(iso).astimezone(LOCAL_TIME)
+    return f"{MONTHS[t.month - 1]} {t.day}"           # "Dec 14"; not strftime, which depends on the locale
 
 
 # ---------------------------------------------------------------- readable names
